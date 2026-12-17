@@ -13,23 +13,44 @@ const btn = (event, address = 0) => ev(address, { instance: 0, instanceType: 'pu
 const gen = (event, address = 0) => ev(address, { instance: 1, instanceType: 'generic', event });
 const abs = (value, address = 0) => ev(address, { instance: 3, instanceType: 'absoluteInput', value });
 
-function makeHarness({ deviceMap, kelvin = 4000, brightness = 128, ...options } = {}) {
+function makeHarness({ deviceMap, kelvin = 4000, brightness = 128, control: controlOverride, ...options } = {}) {
   const calls = [];
   const logs = [];
   const timers = new Set();
   let currentTime = 0;
+  const entityById = new Map();
+  let lastLevel = brightness ?? 0;
 
-  const ha = {
-    getLightKelvin: async () => kelvin,
-    getLightBrightness: async () => brightness,
-    callService: async (domain, service, body) => {
-      calls.push({ domain, service, ...body });
+  // A fake gateway-control: records every write as { action, level, step, ... }.
+  // `step` is the delta from the previously sent level, so tests written against
+  // the old relative-step shape keep reading naturally.
+  const control = controlOverride ?? {
+    resolveTarget: (mapping) => {
+      const m = /dali_(\d+)$/.exec(String(mapping?.entity ?? ''));
+      const id = m ? Number(m[1]) : 0;
+      entityById.set(id, mapping?.entity);
+      return { type: 'device', id };
     },
+    getState: async () => {
+      // The controller re-seeds its brightness from getState at each gesture
+      // start, so the mock's step baseline resets with it.
+      lastLevel = brightness ?? 0;
+      return brightness == null ? null : { on: brightness > 0, level: brightness, kelvin };
+    },
+    setLevel: async (target, level) => {
+      const step = level - lastLevel;
+      lastLevel = level;
+      calls.push({ action: 'setLevel', level, step, entity: entityById.get(target.id) });
+      return true;
+    },
+    switchOff: async (target) => { lastLevel = 0; calls.push({ action: 'switchOff', entity: entityById.get(target.id) }); return true; },
+    switchOn: async (target) => { calls.push({ action: 'switchOn', entity: entityById.get(target.id) }); return true; },
+    setKelvin: async (target, k, level) => { calls.push({ action: 'setKelvin', kelvin: k, level, entity: entityById.get(target.id) }); return true; },
   };
 
   const controller = createController({
     deviceMap: deviceMap ?? { 0: { entity: 'light.obyvak', min_kelvin: 2700, max_kelvin: 6500 } },
-    ha,
+    control,
     log: (event) => logs.push(event),
     now: () => currentTime,
     setTimer: (fn, ms) => {
@@ -80,8 +101,8 @@ function makeHarness({ deviceMap, kelvin = 4000, brightness = 128, ...options } 
 // test that exercises the bus cross-check has to say which gear the entity drives.
 const mappedTo = (gear) => ({ 0: { entity: 'light.obyvak', min_kelvin: 2700, max_kelvin: 6500, gear } });
 
-const brightnessCalls = (calls) => calls.filter((c) => c.brightness_step !== undefined);
-const colourCalls = (calls) => calls.filter((c) => c.color_temp_kelvin !== undefined);
+const brightnessCalls = (calls) => calls.filter((c) => c.action === 'setLevel');
+const colourCalls = (calls) => calls.filter((c) => c.action === 'setKelvin');
 
 test('fixture: press + turn right then left maps entirely to colour, never brightness', async () => {
   const h = makeHarness();
@@ -109,7 +130,7 @@ test('fixture: press + turn right then left maps entirely to colour, never brigh
 
   assert.equal(brightnessCalls(h.calls).length, 0, 'a colour gesture must never touch brightness');
   assert.ok(colourCalls(h.calls).length > 0, 'colour calls should have been made');
-  assert.equal(h.calls.filter((c) => c.service === 'toggle').length, 0);
+  assert.equal(h.calls.filter((c) => (c.action === 'switchOn' || c.action === 'switchOff')).length, 0);
 });
 
 test('fixture: position events after long_stop still map to colour (200ms grace window)', async () => {
@@ -151,7 +172,7 @@ test('fixture: gesture at the end stop still drives colour though every position
   assert.ok(colour.length > 0, 'saturated positions must still produce colour calls');
   assert.equal(brightnessCalls(h.calls).length, 0);
   // Turning left lowers kelvin and it must never fall below the configured floor.
-  assert.ok(colour.every((c) => c.color_temp_kelvin >= 2700 && c.color_temp_kelvin <= 6500));
+  assert.ok(colour.every((c) => c.kelvin >= 2700 && c.kelvin <= 6500));
 });
 
 test('saturated events step in the current direction rather than stalling', async () => {
@@ -161,7 +182,7 @@ test('saturated events step in the current direction rather than stalling', asyn
   await h.advance(300);
   await h.feed([abs(200)]);
   await h.advance(300);
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   assert.ok(steps.length > 0);
   assert.ok(steps.every((s) => s > 0), `expected positive steps while turning right, got ${steps}`);
 });
@@ -175,7 +196,7 @@ test('rotation without a press changes only brightness', async () => {
   assert.ok(steps.length > 0);
   // 105 is the baseline. The encoder's +1 (slowest tier) maps to a step of 2 and its
   // +25 maps to 25, accumulating to 27 across coalesced calls.
-  assert.equal(steps.reduce((sum, c) => sum + c.brightness_step, 0), 27);
+  assert.equal(steps.reduce((sum, c) => sum + c.step, 0), 27);
 });
 
 // Rotation speed: the encoder resolves four tiers (1/25/55/80 counts per report) and
@@ -188,7 +209,7 @@ test('the four encoder speed tiers map onto the configured curve', async () => {
     const h = makeHarness({ brightness: 3 });
     await h.feed([gen('start_right'), abs(from), abs(to), gen('stop')], 300);
     await h.advance(500);
-    measured.push(brightnessCalls(h.calls).map((c) => c.brightness_step));
+    measured.push(brightnessCalls(h.calls).map((c) => c.step));
   }
   // 1 -> 2, 25 -> 25, 55 -> 55, 80 -> 80.
   assert.deepEqual(measured, [[2], [25], [55], [80]]);
@@ -198,9 +219,9 @@ test('the slowest tier is no longer a single step', async () => {
   const h = makeHarness({ brightness: 128 });
   await h.feed([gen('start_right'), abs(100), abs(101), gen('stop')], 300);
   await h.advance(500);
-  // The encoder's smallest movement was reaching HA as brightness_step 1, which is
+  // The encoder's smallest movement was reaching the light as a 1-level step, which is
   // imperceptible on a 255 scale.
-  assert.equal(brightnessCalls(h.calls)[0].brightness_step, 2);
+  assert.equal(brightnessCalls(h.calls)[0].step, 2);
 });
 
 test('speed survives the end stop: a pinned counter keeps the last measured tier', async () => {
@@ -210,7 +231,7 @@ test('speed survives the end stop: a pinned counter keeps the last measured tier
   await h.feed([gen('start_right'), abs(95), abs(175), abs(255), abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   // The +80 tier must carry through the pinned report rather than collapsing to the
   // slowest step the moment the counter runs out of room.
   assert.deepEqual(steps, [80, 80, 80], 'position in the counter must not change the feel');
@@ -223,7 +244,7 @@ test('a report clipped by the end stop is not read as slowing down', async () =>
   await h.feed([gen('start_right'), abs(200), abs(225), abs(250), abs(255), abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   assert.deepEqual(steps, [25, 25, 25, 25], 'the clipped report keeps its real tier');
 });
 
@@ -234,7 +255,7 @@ test('direction while pinned comes from the last real movement', async () => {
   await h.feed([gen('start_right'), abs(100), abs(20), abs(0), abs(0)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   assert.ok(steps.every((s) => s < 0), `expected downward steps, got ${steps}`);
 });
 
@@ -245,7 +266,7 @@ test('with no movement measured yet, a pinned counter starts at the slow step', 
   await h.feed([gen('start_right'), abs(255), abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   assert.ok(steps.length > 0);
   assert.ok(steps.every((s) => s === 2), `expected the slow step, got ${steps}`);
 });
@@ -261,7 +282,7 @@ test('a gesture that begins pinned ramps up instead of crawling', async () => {
   for (let i = 0; i < 6; i++) await h.feed([abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   // Starts fine-grained, climbs a tier every 2 reports, and never leaves the curve.
   assert.deepEqual(steps, [2, 2, 25, 25, 55, 55]);
 });
@@ -272,7 +293,7 @@ test('the ramp is capped by the top of the curve', async () => {
   for (let i = 0; i < 20; i++) await h.feed([abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   // Steps beyond the first few are trimmed by the 255 ceiling, so the invariant that
   // matters is that the ramp never asks for more than the curve's top tier.
   assert.ok(steps.every((v) => v <= 80), `ramp exceeded the curve: ${steps}`);
@@ -286,7 +307,7 @@ test('the ramp starts from the speed the gesture actually measured', async () =>
   await h.feed([gen('start_right'), abs(95), abs(175), abs(255), abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   assert.deepEqual(steps, [80, 80, 80], 'a measured tier carries through the end stop');
 });
 
@@ -299,7 +320,7 @@ test('speed memory does not leak from one gesture into the next', async () => {
   await h.feed([gen('start_right'), abs(255), abs(255)], 300);
   await h.advance(500);
 
-  const steps = brightnessCalls(h.calls).map((c) => c.brightness_step);
+  const steps = brightnessCalls(h.calls).map((c) => c.step);
   assert.ok(steps.every((s) => s === 2), `expected the fallback step, got ${steps}`);
 });
 
@@ -312,12 +333,12 @@ test('dimming down never drives brightness to 0', async () => {
 
   // At the floor it switches to an ABSOLUTE value, which cannot drift onto 0 the
   // way a computed relative step can (HA quantises 0-255 onto DALI's 254 levels).
-  const absolute = h.calls.filter((c) => c.brightness !== undefined);
+  const absolute = h.calls.filter((c) => c.action === 'setLevel');
   assert.equal(absolute.length, 1, 'the floor is sent as an absolute value');
   // 3, not 1: HA brightness 1 maps to DALI arc level 0 and switches the light off.
-  assert.equal(absolute[0].brightness, 3);
+  assert.equal(absolute[0].level, 3);
   assert.ok(
-    !h.calls.some((c) => c.brightness === 0 || c.brightness_step <= -18),
+    !h.calls.some((c) => c.level === 0 || c.step <= -18),
     `nothing may drive 18 to 0, got ${JSON.stringify(h.calls)}`,
   );
 });
@@ -331,8 +352,8 @@ test('once at the floor, further dimming sends nothing at all', async () => {
 test('MIN_BRIGHTNESS is configurable', async () => {
   const h = makeHarness({ brightness: 40, minBrightness: 25 });
   await h.feed([gen('start_left'), abs(60), abs(35), gen('stop')]);
-  const absolute = h.calls.filter((c) => c.brightness !== undefined);
-  assert.equal(absolute.at(-1).brightness, 25, 'floors at the configured minimum');
+  const absolute = h.calls.filter((c) => c.action === 'setLevel');
+  assert.equal(absolute.at(-1).level, 25, 'floors at the configured minimum');
 });
 
 test('a light that is off stays off when turned down, and comes on when turned up', async () => {
@@ -343,13 +364,13 @@ test('a light that is off stays off when turned down, and comes on when turned u
   const on = makeHarness({ brightness: 0 });
   await on.feed([gen('start_right'), abs(25), abs(50), gen('stop')]);
   const steps = brightnessCalls(on.calls);
-  assert.ok(steps.length > 0 && steps[0].brightness_step > 0, 'turning up switches it on');
+  assert.ok(steps.length > 0 && steps[0].step > 0, 'turning up switches it on');
 });
 
 test('brightening is not capped by the floor logic', async () => {
   const h = makeHarness({ brightness: 100 });
   await h.feed([gen('start_right'), abs(10), abs(35), gen('stop')]);
-  assert.equal(brightnessCalls(h.calls).at(-1).brightness_step, 25, 'upward steps pass through untouched');
+  assert.equal(brightnessCalls(h.calls).at(-1).step, 25, 'upward steps pass through untouched');
 });
 
 test('brightness is re-read at the start of each gesture, not cached across them', async () => {
@@ -360,13 +381,16 @@ test('brightness is re-read at the start of each gesture, not cached across them
   const calls = [];
   const controller = createController({
     deviceMap: { 0: { entity: 'light.obyvak', min_kelvin: 2700, max_kelvin: 6500 } },
-    ha: {
-      getLightKelvin: async () => 4000,
-      getLightBrightness: async () => {
+    control: {
+      resolveTarget: () => ({ type: 'device', id: 0 }),
+      getState: async () => {
         reads++;
-        return current;
+        return { on: current > 0, level: current, kelvin: 4000 };
       },
-      callService: async (domain, service, body) => calls.push({ domain, service, ...body }),
+      setLevel: async (t, level) => { calls.push({ action: 'setLevel', level }); return true; },
+      switchOff: async () => true,
+      switchOn: async () => true,
+      setKelvin: async () => true,
     },
     log: () => {},
   });
@@ -386,19 +410,20 @@ test('brightness is re-read at the start of each gesture, not cached across them
   // Someone dims the light right down from the HA app.
   current = 5;
   await feed([gen('start_left'), abs(20), abs(10), gen('stop')]);
-  assert.equal(reads, 2, 'the second gesture must consult HA again');
+  assert.equal(reads, 2, 'the second gesture must consult the gateway again');
   // Floored against the *new* value: from 5 a -10 step would pass 0, so the
   // absolute floor is sent instead.
-  assert.equal(calls.at(-1).brightness, 3);
+  assert.equal(calls.at(-1).level, 3);
 });
 
-test('when HA brightness is unknown the step still goes through', async () => {
+test('when the level is unknown the gesture is not sent blind', async () => {
+  // The gateway's ControlData has no relative step, so without a baseline an
+  // absolute write would be a guess at the wrong level. Say so instead.
   const h = makeHarness({ brightness: null });
   await h.feed([gen('start_left'), abs(50), abs(25), gen('stop')]);
-  const steps = brightnessCalls(h.calls);
-  assert.ok(steps.length > 0, 'an unknown current value must not silently swallow the gesture');
-  assert.equal(steps.at(-1).brightness_step, -25, 'passed through unchanged; HA does its own clamping');
-  assert.equal(h.calls.filter((c) => c.brightness !== undefined).length, 0, 'no absolute floor without a known value');
+  assert.equal(h.calls.length, 0, 'no absolute write can be computed without a baseline');
+  const note = h.logs.find((l) => l.action === 'brightness_suppressed' && l.reason === 'current level unknown');
+  assert.ok(note, 'and the silence says why');
 });
 
 // Reproduces the 26 Aug 22:04 failure: the light was switched on from off with a
@@ -412,15 +437,15 @@ test('the bus level wins when Home Assistant disagrees with it', async () => {
   await h.feed([gen('start_right'), abs(100), abs(101)], 300);
   await h.advance(500);
 
-  // No brightness_step may be sent against a baseline the bus contradicts.
-  assert.equal(brightnessCalls(h.calls).length, 0, 'no relative step against a bad baseline');
-  const absolute = h.calls.filter((c) => c.brightness !== undefined);
+  // No relative step may be sent against a baseline the bus contradicts: exactly
+  // one write, absolute, computed from the bus level.
+  const absolute = h.calls.filter((c) => c.action === 'setLevel');
   assert.equal(absolute.length, 1);
-  assert.equal(absolute[0].brightness, 7, 'the bus level plus the step, sent absolutely');
+  assert.equal(absolute[0].level, 7, 'the bus level plus the step, sent absolutely');
 
-  const alert = h.logs.find((l) => l.alert === 'ha_brightness_divergence');
+  const alert = h.logs.find((l) => l.alert === 'brightness_divergence');
   assert.ok(alert, 'the divergence is reported, not silently worked around');
-  assert.equal(alert.ha_brightness, 254);
+  assert.equal(alert.stored_brightness, 254);
   assert.equal(alert.bus_level, 5);
 });
 
@@ -431,9 +456,9 @@ test('turning up at the top sends the ceiling instead of going silent', async ()
   await h.advance(500);
 
   // 250 + 25 overshoots 255, which used to send nothing at all.
-  const absolute = h.calls.filter((c) => c.brightness !== undefined);
+  const absolute = h.calls.filter((c) => c.action === 'setLevel');
   assert.equal(absolute.length, 1, 'the ceiling is sent as an absolute value');
-  assert.equal(absolute[0].brightness, 255);
+  assert.equal(absolute[0].level, 255);
 });
 
 test('a step that genuinely changes nothing says so in the log', async () => {
@@ -454,8 +479,8 @@ test('agreement between HA and the bus leaves relative steps alone', async () =>
   await h.feed([gen('start_right'), abs(100), abs(125)], 300);
   await h.advance(500);
 
-  assert.deepEqual(brightnessCalls(h.calls).map((c) => c.brightness_step), [25]);
-  assert.equal(h.logs.filter((l) => l.alert === 'ha_brightness_divergence').length, 0);
+  assert.deepEqual(brightnessCalls(h.calls).map((c) => c.step), [25]);
+  assert.equal(h.logs.filter((l) => l.alert === 'brightness_divergence').length, 0);
 });
 
 test('levels for an unrelated gear address are ignored', async () => {
@@ -464,7 +489,7 @@ test('levels for an unrelated gear address are ignored', async () => {
   await h.feed([gen('start_right'), abs(100), abs(101)], 300);
   await h.advance(500);
 
-  assert.equal(h.logs.filter((l) => l.alert === 'ha_brightness_divergence').length, 0,
+  assert.equal(h.logs.filter((l) => l.alert === 'brightness_divergence').length, 0,
     'another light\'s level must not be read as this one diverging');
 });
 
@@ -478,17 +503,17 @@ test('with no gear configured the bus cross-check is skipped, not guessed', asyn
   await h.feed([gen('start_right'), abs(100), abs(101)], 300);
   await h.advance(500);
 
-  assert.equal(h.logs.filter((l) => l.alert === 'ha_brightness_divergence').length, 0,
+  assert.equal(h.logs.filter((l) => l.alert === 'brightness_divergence').length, 0,
     'an unmapped level must not be attributed to this light');
   // It falls back to ordinary behaviour rather than writing a brightness derived from
   // a level that might belong to another room.
-  const absolute = h.calls.filter((c) => c.brightness !== undefined);
-  assert.ok(absolute.every((c) => c.brightness !== 7), 'no write derived from an unowned level');
+  const absolute = h.calls.filter((c) => c.action === 'setLevel');
+  assert.ok(absolute.every((c) => c.level !== 7), 'no write derived from an unowned level');
 });
 
 test('the gear mapping is measured from the daemon\'s own calls', async () => {
   const h = makeHarness({ brightness: 128, minCorrelations: 3 });
-  // Each toggle is an HA call this daemon made; a level frame arriving just after it is
+  // Each toggle is a write this daemon made; a level frame arriving just after it is
   // evidence of which gear that entity drives. Nothing is sent to the bus to find out.
   for (let i = 0; i < 3; i++) {
     await h.feed([btn('pressed'), btn('short_press')]);
@@ -555,15 +580,15 @@ test('short press without rotation toggles the light', async () => {
   const h = makeHarness();
   await h.feed([btn('pressed'), btn('short_press')]);
   assert.deepEqual(
-    h.calls.map((c) => `${c.domain}.${c.service}`),
-    ['light.toggle'],
+    h.calls.map((c) => c.action),
+    ['switchOff'],
   );
 });
 
 test('short press after rotation does not toggle', async () => {
   const h = makeHarness();
   await h.feed([btn('pressed'), gen('start_right'), abs(82), abs(90), btn('short_press')]);
-  assert.equal(h.calls.filter((c) => c.service === 'toggle').length, 0, 'colour gesture must not end in a toggle');
+  assert.equal(h.calls.filter((c) => (c.action === 'switchOn' || c.action === 'switchOff')).length, 0, 'colour gesture must not end in a toggle');
   assert.ok(colourCalls(h.calls).length > 0);
 });
 
@@ -589,20 +614,20 @@ test('colour is sent absolutely, clamped to the configured kelvin range', async 
   const colour = colourCalls(h.calls);
   assert.ok(colour.length > 0);
   // A full-scale positive sweep from 6400 K must clamp at the 6500 K ceiling.
-  assert.equal(colour.at(-1).color_temp_kelvin, 6500);
+  assert.equal(colour.at(-1).kelvin, 6500);
 });
 
-test('colour gesture falls back to mid-range when HA cannot report the current value', async () => {
+test('colour gesture falls back to mid-range when the gateway cannot report the current value', async () => {
   const h = makeHarness();
   h.controller.handleEvent(btn('pressed'));
   await h.settle();
-  // Simulate a failed GET by starting from a controller whose ha returns null.
+  // Simulate a failed GET by starting from a controller whose getState returns null.
   const failing = makeHarness({ kelvin: null });
   await failing.feed([btn('pressed'), gen('start_right'), abs(10), abs(20), btn('long_stop')]);
   const colour = colourCalls(failing.calls);
   assert.ok(colour.length > 0, 'gesture must still work when the current value is unknown');
   // Midpoint of 2700..6500 is 4600; a small +10 step lands just above it.
-  assert.ok(colour[0].color_temp_kelvin > 4600 && colour[0].color_temp_kelvin < 4800);
+  assert.ok(colour[0].kelvin > 4600 && colour[0].kelvin < 4800);
 });
 
 test('16-bit frames from the emergency broadcast controller are never mapped', async () => {
@@ -724,17 +749,17 @@ test('HA outage: one alert at the start, one on recovery, no crash', async () =>
   assert.equal(logs.filter((e) => e.alert === 'ha_unreachable').length, 2, 'a new outage alerts again');
 });
 
-test('HA errors never propagate out of the controller', async () => {
+test('gateway errors never propagate out of the controller', async () => {
   const h = makeHarness();
   const failing = createController({
     deviceMap: { 0: { entity: 'light.obyvak', min_kelvin: 2700, max_kelvin: 6500 } },
-    ha: {
-      getLightKelvin: async () => {
-        throw new Error('down');
-      },
-      callService: async () => {
-        throw new Error('down');
-      },
+    control: {
+      resolveTarget: () => ({ type: 'device', id: 0 }),
+      getState: async () => { throw new Error('down'); },
+      setLevel: async () => { throw new Error('down'); },
+      switchOff: async () => { throw new Error('down'); },
+      switchOn: async () => { throw new Error('down'); },
+      setKelvin: async () => { throw new Error('down'); },
     },
     log: () => {},
   });
@@ -805,35 +830,35 @@ test('a backward clock step attributes no gear correlation', async () => {
   );
 });
 
-// --- A stalled Home Assistant ------------------------------------------------
-// ha-client.js says a brightness change applied five minutes late is worse than
-// none at all. Until the queue below was bounded, that was an aspiration: every
-// call chained onto the last, so a knob turned during a 30 s HA stall queued
-// minutes of writes that landed long after the hand had gone.
+// --- A stalled gateway ------------------------------------------------------
+// A brightness change applied five minutes late is worse than none at all.
+// Until the queue below was bounded, that was an aspiration: every write chained
+// onto the last, so a knob turned during a 30 s gateway stall queued minutes of
+// writes that landed long after the hand had gone.
 
-function stallableHa() {
+function stallableControl() {
   const calls = [];
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   return {
     calls,
     release: () => release(),
-    ha: {
-      getLightKelvin: async () => 4000,
-      getLightBrightness: async () => 128,
-      callService: async (domain, service, body) => {
-        calls.push(body);
-        await gate;
-      },
+    control: {
+      resolveTarget: () => ({ type: 'device', id: 0 }),
+      getState: async () => ({ on: true, level: 128, kelvin: 4000 }),
+      setLevel: async (t, level) => { calls.push({ level }); await gate; return true; },
+      switchOff: async () => { await gate; return true; },
+      switchOn: async () => { await gate; return true; },
+      setKelvin: async () => { await gate; return true; },
     },
   };
 }
 
-test('a stalled Home Assistant sheds commands rather than queueing them', async () => {
-  const stall = stallableHa();
-  const h = makeHarness({ ha: stall.ha, flushMs: 0, maxQueue: 2 });
+test('a stalled gateway sheds commands rather than queueing them', async () => {
+  const stall = stallableControl();
+  const h = makeHarness({ control: stall.control, flushMs: 0, maxQueue: 2 });
 
-  // Six turns of the knob while HA is not answering.
+  // Six turns of the knob while the gateway is not answering.
   await h.feed([gen('start_right'), abs(0), abs(25), abs(50), abs(75), abs(100), abs(125)]);
 
   const dropped = h.logs.filter((e) => e.alert === 'command_dropped');
@@ -850,14 +875,14 @@ test('a stalled Home Assistant sheds commands rather than queueing them', async 
 });
 
 test('a command that waited too long is discarded, not applied late', async () => {
-  const stall = stallableHa();
-  const h = makeHarness({ ha: stall.ha, flushMs: 0, staleMs: 1500 });
+  const stall = stallableControl();
+  const h = makeHarness({ control: stall.control, flushMs: 0, staleMs: 1500 });
 
   await h.feed([gen('start_right'), abs(0), abs(25)]);
   assert.equal(stall.calls.length, 1, 'the first call is in flight');
 
   await h.feed([abs(50)]); // queued behind the stalled one
-  h.advance(5000); // ... and Home Assistant stays down for five seconds
+  h.advance(5000); // ... and the gateway stays down for five seconds
   stall.release();
   await h.settle();
 
@@ -885,7 +910,7 @@ test('a saved device map takes effect without a restart', async () => {
 
   await h.feed([gen('start_right'), abs(50), abs(75)]);
   assert.ok(brightnessCalls(h.calls).length >= 1, 'the same knob now drives its light');
-  assert.equal(h.calls.at(-1).entity_id, 'light.obyvak');
+  assert.equal(h.calls.at(-1).entity, 'light.obyvak');
 });
 
 test('hot reload re-indexes gear, so bus levels reach the right device', async () => {
@@ -896,7 +921,7 @@ test('hot reload re-indexes gear, so bus levels reach the right device', async (
   h.controller.observeLevel('short7', 5);
   await h.feed([gen('start_right'), abs(0), abs(25)]);
   await h.settle();
-  assert.equal(h.logs.filter((e) => e.alert === 'ha_brightness_divergence').length, 0);
+  assert.equal(h.logs.filter((e) => e.alert === 'brightness_divergence').length, 0);
 
   // A level on the new one must be. Advance past the flush window first: the
   // throttle is measured from the previous gesture's flush, not from zero.
@@ -904,7 +929,7 @@ test('hot reload re-indexes gear, so bus levels reach the right device', async (
   h.controller.observeLevel('short9', 5);
   await h.feed([gen('start_left'), abs(50), abs(25)]);
   await h.settle();
-  assert.equal(h.logs.filter((e) => e.alert === 'ha_brightness_divergence').length, 1);
+  assert.equal(h.logs.filter((e) => e.alert === 'brightness_divergence').length, 1);
 });
 
 test('an unmapped knob is reported again after the map changes', async () => {
@@ -936,12 +961,12 @@ test('remapping an address discards what was measured about the old light', asyn
   await h.settle();
 
   assert.equal(
-    h.logs.filter((e) => e.alert === 'ha_brightness_divergence').length, 0,
+    h.logs.filter((e) => e.alert === 'brightness_divergence').length, 0,
     'the old light’s level says nothing about the new one',
   );
   const call = h.calls.at(-1);
-  assert.equal(call.entity_id, 'light.second');
-  assert.equal(call.brightness_step, 25, 'a normal relative step, not an absolute write from a stale level');
+  assert.equal(call.entity, 'light.second');
+  assert.equal(call.step, 25, 'a normal relative step, not an absolute write from a stale level');
 });
 
 test('an unchanged entry keeps what was measured about it', async () => {
@@ -965,28 +990,31 @@ test('an unchanged entry keeps what was measured about it', async () => {
   await h.feed([gen('start_right', 6), abs(0, 6), abs(25, 6)]);
   await h.settle();
   assert.equal(
-    h.logs.filter((e) => e.alert === 'ha_brightness_divergence').length, 1,
+    h.logs.filter((e) => e.alert === 'brightness_divergence').length, 1,
     'the untouched room still believes the bus over Home Assistant',
   );
 });
 
 // --- When Home Assistant cannot keep up ------------------------------------
 
-test('the bus is believed when Home Assistant cannot say what the brightness is', async () => {
+test('the bus is believed when the gateway cannot say what the brightness is', async () => {
   // The failure this encodes, from the real installation: a knob held against
-  // its end stop rammed HA with five calls a second until it timed out. A timed
-  // out getLightBrightness returns null, which took the ceiling check out of
+  // its end stop rammed the gateway with five writes a second until it timed out.
+  // A timed out getState returns null, which took the ceiling check out of
   // play -- so every further step was still sent, and the timeouts kept the
   // brightness unknown, so it never stopped. The bus said level 254 throughout.
   const h = makeHarness({ deviceMap: mappedTo('short0') });
   h.controller.observeLevel('short0', 254);
 
-  const ha = {
-    getLightKelvin: async () => 4000,
-    getLightBrightness: async () => null, // HA timed out
-    callService: async () => true,
+  const control = {
+    resolveTarget: () => ({ type: 'device', id: 0 }),
+    getState: async () => null, // gateway timed out
+    setLevel: async () => true,
+    switchOff: async () => true,
+    switchOn: async () => true,
+    setKelvin: async () => true,
   };
-  const h2 = makeHarness({ ha, deviceMap: mappedTo('short0'), flushMs: 0 });
+  const h2 = makeHarness({ control, deviceMap: mappedTo('short0'), flushMs: 0 });
   h2.controller.observeLevel('short0', 254);
 
   await h2.feed([gen('start_right'), abs(0), abs(80), abs(160)]);
@@ -999,18 +1027,21 @@ test('the bus is believed when Home Assistant cannot say what the brightness is'
   );
 });
 
-test('repeated Home Assistant failures slow the call rate down', async () => {
+test('repeated gateway failures slow the write rate down', async () => {
   let ok = false;
   const calls = [];
-  const ha = {
-    getLightKelvin: async () => 4000,
-    getLightBrightness: async () => 128,
-    callService: async (d, s, body) => { calls.push(body); return ok; },
+  const control = {
+    resolveTarget: () => ({ type: 'device', id: 0 }),
+    getState: async () => ({ on: true, level: 128, kelvin: 4000 }),
+    setLevel: async (t, level) => { calls.push({ level }); return ok; },
+    switchOff: async () => ok,
+    switchOn: async () => ok,
+    setKelvin: async () => ok,
   };
-  const h = makeHarness({ ha, deviceMap: mappedTo('short0'), flushMs: 200, maxBackoffMs: 2000 });
+  const h = makeHarness({ control, deviceMap: mappedTo('short0'), flushMs: 200, maxBackoffMs: 2000 });
 
-  // Every call fails. Each flush should be further from the last than the one
-  // before it, rather than hammering a service that is timing out.
+  // Every write fails. Each flush should be further from the last than the one
+  // before it, rather than hammering a gateway that is timing out.
   // Advance past the growing interval each time, or the deferred flushes never
   // fire and the throttle is never exercised.
   for (let i = 0; i < 6; i++) {
@@ -1019,11 +1050,11 @@ test('repeated Home Assistant failures slow the call rate down', async () => {
   }
   const during = calls.length;
 
-  const slow = h.logs.filter((e) => e.alert === 'ha_slow');
+  const slow = h.logs.filter((e) => e.alert === 'gateway_slow');
   assert.equal(slow.length, 1, 'said so once, not once per failure');
   assert.ok(slow[0].backoff_ms >= 400, `backed off to ${slow[0].backoff_ms} ms`);
 
-  // Recovery: once HA answers again the rate returns.
+  // Recovery: once the gateway answers again the rate returns.
   ok = true;
   const before = calls.length;
   for (let i = 0; i < 6; i++) {
@@ -1034,13 +1065,13 @@ test('repeated Home Assistant failures slow the call rate down', async () => {
   assert.ok(during > 0, 'it never stopped trying entirely');
 });
 
-test('a healthy Home Assistant is never throttled', async () => {
+test('a healthy gateway is never throttled', async () => {
   const h = makeHarness({ deviceMap: mappedTo('short0'), flushMs: 200 });
   for (let i = 0; i < 5; i++) {
     await h.feed([gen('start_right'), abs(i * 30), abs(i * 30 + 25)]);
     await h.advance(250);
   }
-  assert.equal(h.logs.filter((e) => e.alert === 'ha_slow').length, 0);
+  assert.equal(h.logs.filter((e) => e.alert === 'gateway_slow').length, 0);
   assert.ok(brightnessCalls(h.calls).length >= 4, 'full rate throughout');
 });
 
@@ -1062,7 +1093,7 @@ test('colour held against the end of its range stops sending', async () => {
 
   const colours = colourCalls(h.calls);
   assert.ok(colours.length >= 1, 'it still reaches the end of the range');
-  assert.equal(colours.at(-1).color_temp_kelvin, 2700, 'and lands exactly on it');
+  assert.equal(colours.at(-1).kelvin, 2700, 'and lands exactly on it');
   assert.ok(colours.length <= 4, `then stops: sent ${colours.length} calls for 12 reports`);
 
   const quiet = h.logs.filter((e) => e.action === 'colour_suppressed');
@@ -1078,7 +1109,7 @@ test('the cool end is guarded too, and turning back works immediately', async ()
     await h.advance(10);
   }
   await h.settle();
-  assert.equal(colourCalls(h.calls).at(-1).color_temp_kelvin, 6500);
+  assert.equal(colourCalls(h.calls).at(-1).kelvin, 6500);
   assert.equal(h.logs.filter((e) => e.action === 'colour_suppressed').length, 1);
 
   // Turning the other way must produce a call on the very next report.
@@ -1112,7 +1143,7 @@ test('tuning applies live: the next report uses the new curve, without a restart
   h.controller.setTuning({ speedCurve: [1, 10, 20, 30], brightnessGain: 2 });
   await h.feed([gen('start_right'), abs(150), gen('stop')], 300);
   await h.advance(500);
-  assert.deepEqual(brightnessCalls(h.calls).map((c) => c.brightness_step), [25, 20]);
+  assert.deepEqual(brightnessCalls(h.calls).map((c) => c.step), [25, 20]);
   assert.deepEqual(h.controller.getTuning().speedCurve, [1, 10, 20, 30]);
 });
 

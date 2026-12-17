@@ -32,6 +32,7 @@ test('the bridge may make exactly these requests, and each is what it says it is
     'bus POST ^/dali/scan/cancel$',
     'bus PUT ^/device/\\d+$',
     'bus POST ^/device/\\d+/control$',
+    'bus POST ^/group/\\d+/control$',
     'bus GET ^/device/\\d+/energyReporting$',
     'bus GET ^/device/\\d+/diagnosticsMaintenance$',
     'bus POST ^/device/\\d+/scenes$',
@@ -53,11 +54,11 @@ test('every allowed request exists in the gateway\'s own API, so none is a typo'
   }
 });
 
-test('nothing that deletes, resets, reboots, sends raw frames or controls groups is allowed', () => {
+test('nothing that deletes, resets, reboots, sends raw frames or controls broadcast/zones is allowed', () => {
   const dangerous = [
     ['DELETE', '/devices'], ['DELETE', '/device/1'], ['DELETE', '/reset'], ['POST', '/reboot'],
     ['POST', '/dali/sendDali16/0'], ['POST', '/dali/sendDali24/0'],
-    ['POST', '/group/1/control'], ['POST', '/broadcast/control'], ['POST', '/zone/1/control'],
+    ['POST', '/broadcast/control'], ['POST', '/zone/1/control'],
     ['PUT', '/settings'], ['PUT', '/info'], ['POST', '/ethernet'], ['DELETE', '/zones'], ['DELETE', '/zone/1'],
     ['DELETE', '/sensors'], ['POST', '/automations/scheduler'], ['PUT', '/automations/scheduler/1'],
     ['POST', '/automations/sequence/1/start'], ['DELETE', '/automations/statusQueries/0'], ['POST', '/location/detect'],
@@ -66,22 +67,44 @@ test('nothing that deletes, resets, reboots, sends raw frames or controls groups
   for (const [m, p] of dangerous) assert.equal(classifyGatewayRequest(m, p), null, `${m} ${p}`);
 });
 
-test('identify can carry a level or on/off, and nothing that outlives the blink', () => {
+test('control carries exactly one safe feature: level, on/off, recall, scene or DT8 kelvin', () => {
   const ok = (body) => assert.doesNotThrow(() => assertSafeGatewayBody('POST', '/device/3/control', body), JSON.stringify(body));
   const no = (body) => assert.throws(() => assertSafeGatewayBody('POST', '/device/3/control', body), undefined, JSON.stringify(body));
   ok({ dimmable: 100 });
   ok({ dimmable: 0 });
   ok({ switchable: false });
+  ok({ switchable: true });
+  ok({ gotoLastActive: true });
+  ok({ scene: 1 });
+  ok({ scene: 15 });
+  ok({ dimmableKelvin: { kelvin: 4000, dimmable: 50 } });
+  // Groups take the same ControlData.
+  assert.doesNotThrow(() => assertSafeGatewayBody('POST', '/group/2/control', { dimmable: 40 }));
+  assert.doesNotThrow(() => assertSafeGatewayBody('POST', '/group/2/control', { dimmableKelvin: { kelvin: 2700, dimmable: 80 } }));
+  // Nothing that is stored in the driver and outlives the command, no RGB/XY/WAF,
+  // no bare colour (the knobs set kelvin together with a level), no multi-feature
+  // bodies, no out-of-range values.
   no({ saveToScene: 1 });
   no({ fadeTime: 0 });
   no({ fadeRate: 1 });
   no({ dimmable: 50, fadeTime: 0 });
   no({ dimmableWithFade: { dimValue: 50, fadeTime: 0 } });
+  no({ gotoLastActiveWithFade: { fadeTime: 1 } });
   no({ colorKelvin: 3000 });
-  no({ scene: 1 });
+  no({ colorRGB: { r: 1, g: 0, b: 0 } });
+  no({ dimmableRGB: { r: 1, g: 0, b: 0, dimmable: 50 } });
+  no({ dimUp: 1 });
+  no({ dimmableKelvin: { kelvin: 4000 } , extra: 1});
+  no({ dimmableKelvin: { kelvin: 4000, dimmable: 50, fadeTime: 1 } });
+  no({ dimmableKelvin: { kelvin: 500, dimmable: 50 } });
+  no({ dimmableKelvin: { kelvin: 4000, dimmable: 101 } });
+  no({ dimmableKelvin: '4000K' });
   no({ dimmable: 101 });
   no({ dimmable: '50' });
   no({ switchable: 1 });
+  no({ gotoLastActive: false });
+  no({ scene: 16 });
+  no({ scene: -1 });
   no({ dimmable: 10, switchable: true });
   no({});
   no(undefined);

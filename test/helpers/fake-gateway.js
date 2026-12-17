@@ -93,7 +93,7 @@ export function createFakeGateway() {
     const scanModel = (status) => ({ id: 'scan-1', progress: status === 'done' ? 100 : 50, found: devices.length,
       foundSensors: 0, status, lines: [{ line: 0, scanState: status === 'done' ? 'done' : 'scanning', found: devices.length, addressed: 1, scanned: devices.length, progress: 50 }] });
 
-    const known = ['/devices', '/dali/', '/device/', '/datetime', '/location', '/settings', '/zone', '/sensors', '/automations/'];
+    const known = ['/devices', '/dali/', '/device/', '/group/', '/datetime', '/location', '/settings', '/zone', '/sensors', '/automations/'];
     if (known.some((k) => req.url === k || req.url.startsWith(k))) {
       let text = '';
       req.on('data', (c) => { text += c; });
@@ -131,6 +131,16 @@ export function createFakeGateway() {
             d.features.switchable = { status: body.dimmable > 0 };
           }
           if ('switchable' in body) d.features.switchable = { status: body.switchable };
+          if ('gotoLastActive' in body) d.features.switchable = { status: true };
+          if ('dimmableKelvin' in body) {
+            d.features.dimmableKelvin = { status: { kelvin: body.dimmableKelvin.kelvin, dimmable: body.dimmableKelvin.dimmable } };
+            d.features.dimmable = { status: body.dimmableKelvin.dimmable };
+            d.features.switchable = { status: body.dimmableKelvin.dimmable > 0 };
+          }
+          return json(200, {});
+        }
+        if (req.method === 'POST' && (hit = m(/^\/group\/(\d+)\/control$/))) {
+          if (state.controlFails) return json(500, { detail: 'bus error' });
           return json(200, {});
         }
         if ((hit = m(/^\/device\/(\d+)\/scenes$/))) {

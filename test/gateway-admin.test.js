@@ -134,13 +134,19 @@ test('nothing in the bridge can write newInstallation:true or reach the dangerou
     const text = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(text, /newInstallation\s*:\s*true/, file);
     assert.doesNotMatch(text, /sendDali(16|24)/, `${file}: raw frames`);
-    assert.doesNotMatch(text, /\/(group|zone|broadcast)\/[^'"`]*\/control|broadcast\/control/, `${file}: group, zone or broadcast control`);
+    // Zone and broadcast control stay forbidden everywhere; group control is
+    // the knob path's, and only the table and the control module may name it.
+    assert.doesNotMatch(text, /\/(zone|broadcast)\/[^'"`]*\/control|broadcast\/control/, `${file}: zone or broadcast control`);
+    if (!/lib[\\/](gateway-http|gateway-control)\.js$/.test(file)) {
+      assert.doesNotMatch(text, /\/group\/[^'"`]*\/control/, `${file}: group control outside the knob path`);
+    }
     assert.doesNotMatch(text, /saveToScene|fadeRate|fadeTime\s*:/, `${file}: settings stored in the driver`);
     assert.doesNotMatch(text, /['"`]\/(reset|reboot|ethernet)['"`]/, `${file}: reset, reboot or network settings`);
-    // Device control exists for identify alone, and only these two files may
-    // name it: the table that allows it and the module that blinks.
-    if (!/lib[\\/](gateway-http|gateway-admin)\.js$/.test(file)) {
-      assert.doesNotMatch(text, /['"`][^'"`]*\/device\/[^'"`]*\/control/, `${file}: device control outside identify`);
+    // Device control exists for identify and the knob path, and only these
+    // files may name it: the table that allows it, the module that blinks and
+    // the module that writes knob gestures.
+    if (!/lib[\\/](gateway-http|gateway-admin|gateway-control)\.js$/.test(file)) {
+      assert.doesNotMatch(text, /['"`][^'"`]*\/device\/[^'"`]*\/control/, `${file}: device control outside identify/knobs`);
     }
   }
 });

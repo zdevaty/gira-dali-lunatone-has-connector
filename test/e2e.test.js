@@ -141,18 +141,22 @@ test('an unreachable gateway is retried, not treated as a reason to exit', async
   assert.equal(child.exitCode, null, 'still running, still trying');
 });
 
-test('a real gesture from the capture reaches Home Assistant', async (t) => {
+test('a real gesture from the capture reaches the gateway', async (t) => {
   // The bytes below are lifted verbatim from logs/dali-2026-08-26.jsonl: a Gira
   // knob turned right, three absolute-position reports, then stop. This is the
   // one assertion that covers the whole chain at once -- gateway frame in,
-  // Home Assistant call out -- through the real decoder and the real gesture
+  // control write out -- through the real decoder and the real gesture
   // machine, after all the reliability surgery.
   const gw = createFakeGateway();
   const ha = createFakeHa({ brightness: 128 });
+  gw.setDevices([{
+    id: 0, name: 'Obyvak', line: 0, address: 0, available: true, groups: [], daliTypes: [],
+    features: { dimmable: { status: 50 }, switchable: { status: true } },
+  }]);
   const [gwPort, haPort] = [await gw.listen(), await ha.listen()];
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dali-e2e-'));
   fs.writeFileSync(path.join(dir, 'devices.json'), JSON.stringify({
-    0: { entity: 'light.obyvak', min_kelvin: 2700, max_kelvin: 6500, gear: 'short0' },
+    0: { entity: 'light.line_0_dali_00', min_kelvin: 2700, max_kelvin: 6500, gear: 'short0' },
   }));
 
   const child = spawn(process.execPath, ['index.js'], {
@@ -187,15 +191,17 @@ test('a real gesture from the capture reaches Home Assistant', async (t) => {
   }
   gw.send(gw.monitor(24, hex('00 84 02'))); // generic: stop
 
-  const turnOns = await waitFor(() => {
-    const c = ha.calls.filter((x) => x.service === '/api/services/light/turn_on');
+  const writes = await waitFor(() => {
+    const c = gw.adminRequests.filter((r) => r.method === 'POST' && r.path === '/device/0/control');
     return c.length >= 2 ? c : null;
   });
 
-  assert.ok(turnOns.every((c) => c.entity_id === 'light.obyvak'), 'the mapped entity, and only it');
-  assert.ok(
-    turnOns.every((c) => c.brightness_step === 25),
-    `two 25-count turns should each send one 25-step: ${JSON.stringify(turnOns)}`,
+  // Two 25-count turns from a 50% start: absolute writes of 60% then 70%.
+  assert.deepEqual(writes.map((w) => w.body), [{ dimmable: 60 }, { dimmable: 70 }],
+    `each 25-count turn sends one absolute level: ${JSON.stringify(writes.map((w) => w.body))}`);
+  assert.equal(
+    ha.calls.filter((x) => String(x.service).includes('/light/')).length, 0,
+    'the knob path no longer calls Home Assistant at all',
   );
 
   // The capture is buffered and flushes every 250 ms, so it can legitimately lag
@@ -511,10 +517,14 @@ test('the gateway page end to end: identify is marked as ours, a setup copy is k
 test('a tuning save changes what the very next knob turn sends, with no restart', async (t) => {
   const gw = createFakeGateway();
   const ha = createFakeHa({ brightness: 128 });
+  gw.setDevices([{
+    id: 0, name: 'Obyvak', line: 0, address: 0, available: true, groups: [], daliTypes: [],
+    features: { dimmable: { status: 50 }, switchable: { status: true } },
+  }]);
   const [gwPort, haPort] = [await gw.listen(), await ha.listen()];
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dali-e2e-'));
   fs.writeFileSync(path.join(dir, 'devices.json'), JSON.stringify({
-    0: { entity: 'light.obyvak', min_kelvin: 2700, max_kelvin: 6500, gear: 'short0' },
+    0: { entity: 'light.line_0_dali_00', min_kelvin: 2700, max_kelvin: 6500, gear: 'short0' },
   }));
   const child = spawn(process.execPath, ['index.js'], {
     env: {
@@ -550,11 +560,15 @@ test('a tuning save changes what the very next knob turn sends, with no restart'
     }
     gw.send(gw.monitor(24, hex('00 84 02')));
   };
-  const steps = () => ha.calls.filter((x) => x.brightness_step !== undefined).map((x) => x.brightness_step);
+  // Absolute levels the gateway received, in percent: the fake device starts at
+  // 50%, and each 25-count report adds the curve's tier-1 step.
+  const levels = () => gw.adminRequests
+    .filter((r) => r.method === 'POST' && r.path === '/device/0/control')
+    .map((r) => r.body.dimmable);
 
   await turn(['00 8C 01', '00 8C 1A']); // baseline, then a 25-count report
-  await waitFor(() => steps().length >= 1);
-  assert.deepEqual(steps(), [25]);
+  await waitFor(() => levels().length >= 1);
+  assert.deepEqual(levels(), [60], '128 + 25 = 153 of 255 = 60%');
 
   const res = await fetch(`http://127.0.0.1:${ui.port}/api/tuning`, {
     method: 'PUT', headers: { 'content-type': 'application/json', 'x-dali-ui': '1' },
@@ -564,8 +578,8 @@ test('a tuning save changes what the very next knob turn sends, with no restart'
   assert.equal((await res.json()).applied, true);
 
   await turn(['00 8C 33']); // another 25-count report
-  await waitFor(() => steps().length >= 2);
-  assert.deepEqual(steps(), [25, 10]);
+  await waitFor(() => levels().length >= 2);
+  assert.deepEqual(levels(), [60, 64], 'the new curve applies to the very next turn: 153 + 10 = 163 of 255 = 64%');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'tuning.json'), 'utf8')), { speedCurve: [2, 10, 55, 80] });
   const logged = await waitFor(() => read(dir).find((e) => e.kind === 'tuning' && e.action === 'saved'));
   assert.deepEqual(logged.changed.speedCurve, { from: [2, 25, 55, 80], to: [2, 10, 55, 80] });

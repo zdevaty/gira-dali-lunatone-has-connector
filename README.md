@@ -3,10 +3,13 @@
 Listens to a Lunatone DALI-2 IoT Gateway over WebSocket, decodes the bus traffic into
 readable events, logs it as JSONL, flags suspicious patterns — and, since the Gira
 controllers were switched to input-device mode, translates their knob gestures into
-Home Assistant calls.
+gateway control writes.
 
 **The bus is read-only, except when a person presses a button.** The daemon cannot send
-raw frames. Lights are changed by asking Home Assistant, which asks the gateway. The
+raw frames. Lights are changed by asking the gateway directly (`lib/gateway-control.js`),
+so the knobs keep working while Home Assistant is down; HA still mirrors the lights as
+entities via the official Lunatone integration, so Adaptive Lighting and automations are
+unaffected. The
 panel's Devices and Gateway pages can ask the gateway API for a scan (never a new
 installation), a device's name or groups, a blink, diagnostics and scene reads, and the
 gateway's polling, clock, location and zones -- each on a button press. Diagnostics can
@@ -21,10 +24,13 @@ Zero dependencies, Node 22+.
 # log only — no Home Assistant needed
 CONTROL_ENABLED=false GATEWAY_IP=10.0.0.230 LOG_DIR=./logs node index.js
 
-# full control
+# full control (no Home Assistant needed for the knobs)
 GATEWAY_IP=10.0.0.230 LOG_DIR=./logs \
-  HA_URL=http://localhost:8123 HA_TOKEN=<long-lived-token> \
   DEVICE_MAP=./devices.json node index.js
+
+# plus the optional HA status sensors / integration reload / light picker
+GATEWAY_IP=10.0.0.230 LOG_DIR=./logs DEVICE_MAP=./devices.json \
+  HA_URL=http://localhost:8123 HA_TOKEN=<long-lived-token> HA_SENSORS=true node index.js
 ```
 
 ```bash
@@ -39,7 +45,7 @@ npm test   # 147 tests, all offline
 | `LOG_DIR` | — | **Required.** Directory for JSONL logs. |
 | `CONTROL_ENABLED` | `true` | `false` = log only, never call HA. |
 | `HA_URL` | `http://localhost:8123` | Home Assistant base URL. |
-| `HA_TOKEN` | — | Required when control is enabled. |
+| `HA_TOKEN` | — | Required only when `HA_SENSORS` is on (or for the panel's light picker and the integration reload after a scan). Knob control talks to the gateway directly. |
 | `DEVICE_MAP` | — | Required when control is enabled. Path to the JSON below. |
 | `FLUSH_MS` | `200` | Minimum gap between HA calls per device. |
 | `SPEED_CURVE` | `2,25,55,80` | Step size for each of the encoder's four rotation speeds, slowest first. |
@@ -65,7 +71,8 @@ npm test   # 147 tests, all offline
 | `GATEWAY_IDLE_MS` | `30000` | Socket silence, with the gateway answering HTTP, before the socket is treated as dead. Doubles up to an hour while the bus stays genuinely quiet. |
 
 The daemon refuses to start with a plain error (no stack trace) if `GATEWAY_IP`/`LOG_DIR`
-are missing, or if control is enabled without `HA_TOKEN`/`DEVICE_MAP`.
+are missing, if control is enabled without `DEVICE_MAP`, or if `HA_SENSORS` is on without
+`HA_TOKEN`.
 
 ### Startup preflight
 
@@ -501,6 +508,7 @@ lib/watchdog.js     worker thread that kills a wedged process
 lib/lock.js         one instance per machine
 lib/liveness.js     read-only gateway probe; half-open socket detection
 lib/gateway-http.js   every request the bridge may make of the gateway, in one table, with body checks
+lib/gateway-control.js  the knob path's actuator: light level / on-off / DT8 kelvin writes to the gateway
 lib/gateway-admin.js  bus activities: scans, names and groups, identify, diagnostics, scene/sensor re-reads
 lib/gateway-config.js gateway settings: polling, clock, location, zones mirrored from HA areas
 lib/gateway-read.js   stored gateway data, automation targets resolved to devices and knobs, clock drift

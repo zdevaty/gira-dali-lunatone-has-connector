@@ -118,6 +118,22 @@ Seven hops. We own one of them. Two consequences worth saying out loud:
      light's state is read from the gateway first; if it cannot be read,
      nothing is sent. It blinks three times and is put back, and the restore
      runs even when a step fails.
+
+   *Amended 17 Sep 2026: the knob path writes to the gateway directly.* Knob
+   gestures no longer go through Home Assistant (`light.turn_on` on the
+   Lunatone integration's entities); `lib/gateway-control.js` sends the
+   ControlData write itself, so the wall switches keep working while HA is
+   down and one hop of latency is gone. The constraint is unchanged in kind:
+   still no raw frames, still button-press only, still the one table. The
+   control endpoint now also accepts `gotoLastActive: true`, `scene: 0-15` and
+   `dimmableKelvin: {kelvin, dimmable}` (DT8 colour), and `POST
+   /group/{id}/control` for group targets -- still never fade settings, scene
+   saving, RGB/XY/WAF, or broadcast. Writes are absolute (the gateway has no
+   relative step), computed from the gateway's stored state with the bus's arc
+   level as the cross-check and fallback. HA keeps its role as the entity
+   mirror: the official Lunatone integration still exposes the lights, so
+   Adaptive Lighting and automations are untouched. `HA_TOKEN` is now required
+   only for the status sensors, not for control.
    - **bus**, button only: re-reading scenes (`POST /device/{id}/scenes`) and
      sensors (`POST /sensors`).
    - **bus**, button -- *or on a schedule, only if `diagnostics_interval_hours`

@@ -8,6 +8,7 @@ import { createHaClient } from './lib/ha-client.js';
 import { createHaSensors } from './lib/ha-sensors.js';
 import { createGatewayAdmin } from './lib/gateway-admin.js';
 import { createGatewayHttp } from './lib/gateway-http.js';
+import { createGatewayControl, preflightGateway } from './lib/gateway-control.js';
 import { createGatewayReader } from './lib/gateway-read.js';
 import { createGatewayConfig } from './lib/gateway-config.js';
 import { createGatewaySnapshots } from './lib/gateway-snapshot.js';
@@ -77,19 +78,22 @@ function loadConfig() {
   // you do while control is OFF, so tying the two together would mean the
   // commissioning page had nothing to show and nowhere to save.
   const deviceMapPath = process.env.DEVICE_MAP || null;
-  if (controlEnabled) {
-    if (!process.env.HA_TOKEN) {
-      fatal(
-        'dali-logger: HA_TOKEN is required when CONTROL_ENABLED is true.',
-        'Create a long-lived access token in Home Assistant, or set CONTROL_ENABLED=false to log only.',
-      );
-    }
-    if (!process.env.DEVICE_MAP) {
-      fatal(
-        'dali-logger: DEVICE_MAP is required when CONTROL_ENABLED is true.',
-        'Point it at a JSON file mapping control-device short addresses to HA entities.',
-      );
-    }
+  const haSensorsWanted = ['true', '1', 'yes'].includes(String(process.env.HA_SENSORS ?? '').toLowerCase());
+  if (controlEnabled && !process.env.DEVICE_MAP) {
+    fatal(
+      'dali-logger: DEVICE_MAP is required when CONTROL_ENABLED is true.',
+      'Point it at a JSON file mapping control-device short addresses to lights.',
+    );
+  }
+  // Control writes go straight to the gateway now, so HA_TOKEN is only needed
+  // for what still talks to HA: the status sensors, the integration reload after
+  // a scan, and the panel's light picker. (Under the app, the Supervisor
+  // injects the token before this runs.)
+  if (haSensorsWanted && !process.env.HA_TOKEN) {
+    fatal(
+      'dali-logger: HA_TOKEN is required when HA_SENSORS is true.',
+      'Create a long-lived access token in Home Assistant, or set HA_SENSORS=false.',
+    );
   }
 
   return {
@@ -105,7 +109,7 @@ function loadConfig() {
     // is a configuration error. The value itself is read by lib/tuning.js.
     speedCurve: loadSpeedCurve(process.env.SPEED_CURVE),
     // Opt-in: it creates entities in someone's Home Assistant.
-    haSensors: ['true', '1', 'yes'].includes(String(process.env.HA_SENSORS ?? '').toLowerCase()),
+    haSensors: haSensorsWanted,
     haSensorsMs: Number(process.env.HA_SENSORS_MS ?? 60_000),
     // Scans and device names/groups from the panel. On by default since the
     // exception was agreed; off makes the gateway page read-only.
@@ -523,26 +527,31 @@ function main() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 
-  // The sensors need a token and nothing else; control needs one too. Without
-  // one the sensors are skipped and said to be, never fatal: they are a view of
-  // the bridge, not part of it.
+  // The sensors need a token and nothing else. Without one the sensors are
+  // skipped and said to be, never fatal: they are a view of the bridge, not
+  // part of it. HA is also used for the integration reload after a scan and the
+  // panel's light picker, so it is created whenever a token exists at all --
+  // which under the Supervisor is always. The knob path itself does NOT need
+  // HA: control writes go straight to the gateway (lib/gateway-control.js).
   const sensorsWanted = config.haSensors && Boolean(config.haToken);
   if (config.haSensors && !config.haToken) {
     emit({ kind: 'alert', alert: 'ha_sensors_disabled', reason: 'no Home Assistant token',
       note: 'set HA_TOKEN, or run as the Home Assistant app, which provides one' });
   }
-  // Also whenever there is a token at all -- which under the Supervisor is
-  // always -- so a gateway scan can reload the Lunatone integration and the
-  // commissioning page can list lights with control still off.
-  const ha = config.controlEnabled || sensorsWanted || config.haToken
+  const ha = sensorsWanted || config.haToken
     ? createHaClient({ url: config.haUrl, token: config.haToken, log: emit })
     : null;
+
+  // The one HTTP client every gateway request goes through, and the knob path's
+  // actuator on top of it. Created before the controller, which needs it.
+  const gatewayHttp = createGatewayHttp({ host: config.gatewayIp });
+  const gatewayControl = createGatewayControl({ http: gatewayHttp, log: emit });
 
   const tuning = tuningStore.load();
   const controller = config.controlEnabled
     ? createController({
         deviceMap: { ...loadedDevices.map },
-        ha,
+        control: gatewayControl,
         log: emit,
         ...tuning,
         // Every window and throttle in the gesture machine is measured against
@@ -560,11 +569,11 @@ function main() {
   const clockWatch = createClockWatch({ log: emit });
   setInterval(() => clockWatch.check(), 1000).unref();
 
-  // Opt-in, because it visibly changes every mapped light for a second or two. It never
-  // writes to the bus: each probe is a Home Assistant call, and the bus is only watched.
+  // Opt-in, because it visibly changes every mapped light for a second or two. Each
+  // probe is a gateway control write; the daemon itself sends no raw frames.
   const discovery =
     config.controlEnabled && config.discoverGear
-      ? createGearDiscovery({ ha, deviceMap: deviceStore ? deviceStore.get() : {}, log: emit })
+      ? createGearDiscovery({ control: gatewayControl, deviceMap: deviceStore ? deviceStore.get() : {}, log: emit })
       : null;
 
   // One frame must never be able to take the bridge down. It has happened once
@@ -632,6 +641,7 @@ function main() {
     // Not during a scan: what the gear does then is the scan's doing, and
     // learning a mapping from it would be learning noise.
     if (!levelsAreOurs && controller && event.kind === 'level') controller.observeLevel(event.target, event.level);
+    if (!levelsAreOurs && controller && event.kind === 'colour') controller.observeColour(event.target, event.kelvin);
     if (!levelsAreOurs && discovery && event.kind === 'level') discovery.observeLevel(event.target, event.level);
     // A knob being turned mid-probe injects levels of its own and would corrupt the
     // mapping, so hand the bus back to the person using it.
@@ -742,14 +752,14 @@ function main() {
     ws.addEventListener('error', handleDown);
   }
 
-  // Check HA before touching the bus. A failure is reported in full detail but is
-  // never fatal: logging the bus is useful on its own, and HA may come back later.
+  // Start the liveness probe. The preflights below run before the first connect;
+  // a failure is reported in full detail but is never fatal: logging the bus is
+  // useful on its own, and the gateway may come back later.
   liveness.start();
 
   // The gateway's own device list, scans, and device names and groups -- the
   // one place the bridge asks for anything to reach the bus. See
   // lib/gateway-admin.js for exactly how little that is.
-  const gatewayHttp = createGatewayHttp({ host: config.gatewayIp });
   const gatewayReader = createGatewayReader({ http: gatewayHttp });
   gatewayAdmin = createGatewayAdmin({
     http: gatewayHttp,
@@ -873,15 +883,34 @@ function main() {
   }
 
   if (controller) {
-    ha.preflight(deviceStore ? deviceStore.get() : {})
-      .then((ok) => {
-        if (!ok) {
-          console.error('dali-logger: Home Assistant preflight FAILED — see the alerts above.');
-          console.error('             Bus logging continues; light control will not work until this is fixed.');
-        }
-      })
-      .catch((err) => emit({ kind: 'alert', alert: 'ha_preflight_failed', step: 'internal', reason: String(err?.message ?? err) }))
-      .finally(connect);
+    // Check the gateway before touching the bus: the knob path needs it, and
+    // every mapped knob must resolve to a target that exists. HA is checked too
+    // when configured (sensors, reload, picker) but is no longer required for
+    // control. Neither failure is fatal: logging the bus is useful on its own.
+    const checks = [
+      preflightGateway({ http: gatewayHttp, control: gatewayControl, deviceMap: deviceStore ? deviceStore.get() : {}, log: emit })
+        .catch((err) => {
+          emit({ kind: 'alert', alert: 'gateway_preflight_failed', step: 'internal', reason: String(err?.message ?? err) });
+          return false;
+        }),
+    ];
+    if (ha) {
+      checks.push(
+        ha.preflight(deviceStore ? deviceStore.get() : {})
+          .then((ok) => {
+            if (!ok) {
+              console.error('dali-logger: Home Assistant preflight FAILED — see the alerts above.');
+              console.error('             Bus logging and knob control (direct to the gateway) continue; sensors and the HA reload will not work until this is fixed.');
+            }
+            return ok;
+          })
+          .catch((err) => {
+            emit({ kind: 'alert', alert: 'ha_preflight_failed', step: 'internal', reason: String(err?.message ?? err) });
+            return false;
+          }),
+      );
+    }
+    Promise.all(checks).finally(connect);
   } else {
     connect();
   }
