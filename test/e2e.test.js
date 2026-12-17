@@ -150,7 +150,7 @@ test('a real gesture from the capture reaches the gateway', async (t) => {
   const gw = createFakeGateway();
   const ha = createFakeHa({ brightness: 128 });
   gw.setDevices([{
-    id: 0, name: 'Obyvak', line: 0, address: 0, available: true, groups: [], daliTypes: [],
+    id: 1, name: 'Obyvak', line: 0, address: 0, available: true, groups: [], daliTypes: [],
     features: { dimmable: { status: 50 }, switchable: { status: true } },
   }]);
   const [gwPort, haPort] = [await gw.listen(), await ha.listen()];
@@ -192,7 +192,7 @@ test('a real gesture from the capture reaches the gateway', async (t) => {
   gw.send(gw.monitor(24, hex('00 84 02'))); // generic: stop
 
   const writes = await waitFor(() => {
-    const c = gw.adminRequests.filter((r) => r.method === 'POST' && r.path === '/device/0/control');
+    const c = gw.adminRequests.filter((r) => r.method === 'POST' && r.path === '/device/1/control');
     return c.length >= 2 ? c : null;
   });
 
@@ -518,7 +518,7 @@ test('a tuning save changes what the very next knob turn sends, with no restart'
   const gw = createFakeGateway();
   const ha = createFakeHa({ brightness: 128 });
   gw.setDevices([{
-    id: 0, name: 'Obyvak', line: 0, address: 0, available: true, groups: [], daliTypes: [],
+    id: 1, name: 'Obyvak', line: 0, address: 0, available: true, groups: [], daliTypes: [],
     features: { dimmable: { status: 50 }, switchable: { status: true } },
   }]);
   const [gwPort, haPort] = [await gw.listen(), await ha.listen()];
@@ -563,7 +563,7 @@ test('a tuning save changes what the very next knob turn sends, with no restart'
   // Absolute levels the gateway received, in percent: the fake device starts at
   // 50%, and each 25-count report adds the curve's tier-1 step.
   const levels = () => gw.adminRequests
-    .filter((r) => r.method === 'POST' && r.path === '/device/0/control')
+    .filter((r) => r.method === 'POST' && r.path === '/device/1/control')
     .map((r) => r.body.dimmable);
 
   await turn(['00 8C 01', '00 8C 1A']); // baseline, then a 25-count report

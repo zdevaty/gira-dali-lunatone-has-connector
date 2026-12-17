@@ -4,15 +4,20 @@ import { createGatewayControl, resolveTarget, preflightGateway } from '../lib/ga
 import { createGatewayHttp } from '../lib/gateway-http.js';
 
 // resolveTarget: explicit target wins, else the Lunatone integration's entity
-// name carries the address, else nothing (and broadcast is never resolvable).
+// name carries the DALI short address (gateway device id = address + 1), else
+// nothing (and broadcast is never resolvable).
 test('resolveTarget: explicit target, entity name, or nothing', () => {
   assert.deepEqual(resolveTarget({ entity: 'light.x', target: { type: 'device', id: 7 } }), { type: 'device', id: 7 });
   assert.deepEqual(resolveTarget({ entity: 'light.x', target: { type: 'group', id: 3 } }), { type: 'group', id: 3 });
-  assert.deepEqual(resolveTarget({ entity: 'light.line_0_dali_12' }), { type: 'device', id: 12 });
+  assert.deepEqual(resolveTarget({ entity: 'light.line_0_dali_12' }), { type: 'device', id: 13 }, 'the entity name carries the address; the gateway id is address+1');
+  assert.deepEqual(resolveTarget({ entity: 'light.line_0_dali_63' }), { type: 'device', id: 64 });
   assert.deepEqual(resolveTarget({ entity: 'light.obyvak' }), null);
-  assert.deepEqual(resolveTarget({ entity: 'light.line_0_dali_99' }), null, 'above the highest short address');
+  assert.deepEqual(resolveTarget({ entity: 'light.line_0_dali_64' }), null, 'above the highest short address');
+  assert.deepEqual(resolveTarget({ entity: 'light.line_0_dali_99' }), null);
   assert.deepEqual(resolveTarget({ target: { type: 'broadcast', id: 0 } }), null, 'a knob must never address the whole bus');
-  assert.deepEqual(resolveTarget({ target: { type: 'device', id: 64 } }), null);
+  assert.deepEqual(resolveTarget({ target: { type: 'device', id: 0 } }), null, 'gateway device ids start at 1 (GET /device/0 is a 404)');
+  assert.deepEqual(resolveTarget({ target: { type: 'device', id: 65 } }), null);
+  assert.deepEqual(resolveTarget({ target: { type: 'device', id: 64 } }), { type: 'device', id: 64 });
   assert.deepEqual(resolveTarget({}), null);
   assert.deepEqual(resolveTarget(null), null);
 });
@@ -78,7 +83,7 @@ test('a failed write reports false and logs, never throws', async () => {
 });
 
 test('preflightGateway checks the gateway and every mapped target', async () => {
-  const { http } = fakeHttp({ devices: { 0: { id: 0, features: {} } } });
+  const { http } = fakeHttp({ devices: { 1: { id: 1, features: {} } } });
   const control = createGatewayControl({ http, log: () => {} });
   const logs = [];
   const ok = await preflightGateway({
@@ -87,7 +92,7 @@ test('preflightGateway checks the gateway and every mapped target', async () => 
     deviceMap: {
       0: { entity: 'light.line_0_dali_00' },
       5: { entity: 'light.obyvak' }, // names no target
-      6: { entity: 'light.line_0_dali_09' }, // no such device on the gateway
+      6: { entity: 'light.line_0_dali_09' }, // address 9 = device 10, no such device on the gateway
     },
     log: (e) => logs.push(e),
   });
@@ -95,5 +100,5 @@ test('preflightGateway checks the gateway and every mapped target', async () => 
   const fails = logs.filter((l) => l.alert === 'gateway_preflight_failed').map((l) => l.step);
   assert.deepEqual(fails.sort(), ['target', 'target']);
   assert.ok(logs.some((l) => l.step === 'gateway' && l.status === 'ok'));
-  assert.ok(logs.some((l) => l.step === 'target' && l.target === 'device0'));
+  assert.ok(logs.some((l) => l.step === 'target' && l.target === 'device1'));
 });

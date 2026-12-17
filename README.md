@@ -132,6 +132,19 @@ absolute brightness. A missing mapping is visible in the log; a wrong one is not
 
 Left out (or `null`), the cross-check is **skipped** for that device rather than guessed.
 
+`target` is the optional explicit bus target for the knob path — the gateway's own
+numbering, as in `GET /devices`:
+
+```json
+{ "0": { "entity": "light.loznice", "target": { "type": "device", "id": 1 }, "gear": "short0" } }
+```
+
+Without it the target is derived from the entity name: `light.line_0_dali_NN` is DALI
+short address NN, and the gateway lists that device as **id NN+1** (address 0 is device
+1 — `GET /device/0` is a 404). A renamed light like `light.loznice` names no address,
+so give it an explicit `target`. `{"type": "group", "id": N}` addresses a DALI group
+(0-15) instead. Broadcast is never a valid target.
+
 ### Two ways the daemon works the mapping out itself
 
 Neither writes to the DALI bus. Both ask Home Assistant to move a light and watch which

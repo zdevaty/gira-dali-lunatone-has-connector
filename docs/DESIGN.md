@@ -130,7 +130,10 @@ Seven hops. We own one of them. Two consequences worth saying out loud:
    /group/{id}/control` for group targets -- still never fade settings, scene
    saving, RGB/XY/WAF, or broadcast. Writes are absolute (the gateway has no
    relative step), computed from the gateway's stored state with the bus's arc
-   level as the cross-check and fallback. HA keeps its role as the entity
+   level as the cross-check and fallback. Entity names map to gateway ids with
+   the +1 the API uses -- `light.line_0_dali_NN` is DALI address NN, which the
+   gateway lists as device id NN+1 (verified live: `GET /device/0` is a 404,
+   address 0 is device 1). HA keeps its role as the entity
    mirror: the official Lunatone integration still exposes the lights, so
    Adaptive Lighting and automations are untouched. `HA_TOKEN` is now required
    only for the status sensors, not for control.
