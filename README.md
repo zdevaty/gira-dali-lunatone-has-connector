@@ -525,6 +525,7 @@ lib/liveness.js     read-only gateway probe; half-open socket detection
 lib/gateway-http.js   every request the bridge may make of the gateway, in one table, with body checks
 lib/gateway-control.js  the knob path's actuator: light level / on-off / DT8 kelvin writes to the gateway
 lib/gateway-admin.js  scans, names/groups, checked single-record removal, identify, diagnostics, scene/sensor re-reads
+lib/gateway-device-diff.js  before/after scan reports: added, removed and changed commissioning data
 lib/gateway-config.js gateway settings: polling, clock, location, zones mirrored from HA areas
 lib/gateway-read.js   stored gateway data, automation/knob targets resolved to devices, clock drift
 lib/gateway-snapshot.js  setup copies, written on change, and their diff

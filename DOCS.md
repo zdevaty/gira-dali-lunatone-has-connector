@@ -213,6 +213,15 @@ respond until they finish. Afterwards the app reloads the Lunatone integration
 and checks that every light a knob is mapped to still exists; the result is
 shown on the page with a button to go and map a knob.
 
+Every completed scan also includes a **before/after change report**. It lists
+added, removed and changed device records, including name, DALI address, line,
+type, groups, availability and fault flags. Saved knob entries that reference
+an affected device are shown with it. Light levels, lamp on/off and time
+signatures are deliberately ignored because they change during the scan itself.
+If either list read fails, the report says the comparison is **unknown**—it
+never presents that as “no changes” or as a mass deletion—and the scan and HA
+reload still continue.
+
 **Remove record…** on a device card removes one stale entry from the gateway's
 list after a second confirmation. It does **not** clear the driver's address or
 configuration, and it does not edit `devices.json`. If the driver is still

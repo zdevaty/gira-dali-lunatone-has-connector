@@ -451,8 +451,11 @@ Every change is a `tuning` line in the capture with before and after.
 **Devices** — *added 16 Sep 2026, commissioning cleanup added 18 Dec 2026.* The
 gateway's own device list with status flags, name and group editing, a stored-list
 reload that puts no traffic on the bus, and the two confirmed scans, with progress,
-cancel, and the Lunatone integration reloaded in Home Assistant afterwards. One
-stale record can be removed after a fresh name/address check and a second
+cancel, and the Lunatone integration reloaded in Home Assistant afterwards. Each
+completed scan compares the device lists immediately before and after it and
+reports added, removed and changed commissioning fields plus saved-knob impact;
+volatile levels are ignored and an unreadable side makes the report unknown, not
+empty. One stale record can be removed after a fresh name/address check and a second
 confirmation; saved knob references are shown and the map itself is never edited.
 Each card also has blink, scenes (last known, or re-read from the driver) and
 diagnostics (energy, lamp hours against rated life, temperature, fault flags).

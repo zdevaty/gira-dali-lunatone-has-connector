@@ -7,7 +7,7 @@ import {
 } from '../lib/gateway-admin.js';
 
 // A gateway that records every request and answers from a script.
-function fakeGateway({ scanStates = ['in progress', 'done'], devices = [], failPost = null } = {}) {
+function fakeGateway({ scanStates = ['in progress', 'done'], devices = [], failPost = null, failDevicesGet = false, devicesGetHook = null } = {}) {
   const requests = [];
   let polls = 0;
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -19,7 +19,11 @@ function fakeGateway({ scanStates = ['in progress', 'done'], devices = [], failP
     const method = init.method ?? 'GET';
     const body = init.body ? JSON.parse(init.body) : undefined;
     requests.push({ method, path: pathname, body });
-    if (method === 'GET' && pathname === '/devices') return reply(200, { devices, timeSignature: {} });
+    if (method === 'GET' && pathname === '/devices') {
+      if (devicesGetHook) await devicesGetHook();
+      if (failDevicesGet) return reply(503, { detail: 'device list unavailable' });
+      return reply(200, { devices, timeSignature: {} });
+    }
     const deviceMatch = /^\/device\/(\d+)$/.exec(pathname);
     if (method === 'GET' && deviceMatch) {
       const device = devices.find((d) => d.id === Number(deviceMatch[1]));
@@ -231,6 +235,60 @@ test('cancel stops polling and records the outcome', async () => {
   assert.equal(h.gw.requests.length, before);
 });
 
+test('a completed scan reports added, removed and changed devices from its two list reads', async () => {
+  const devices = [
+    { id: 1, name: 'Before', line: 0, address: 0, available: true, groups: [], daliTypes: [6], status: {} },
+    { id: 2, name: 'Removed', line: 0, address: 1, available: true, groups: [], daliTypes: [6], status: {} },
+  ];
+  const h = harness({ devices, scanStates: ['in progress', 'done'] });
+  const started = await h.admin.startScan('refresh');
+  assert.equal(started.ok, true);
+  assert.deepEqual(h.gw.requests.slice(0, 2).map((q) => [q.method, q.path]), [
+    ['GET', '/devices'], ['POST', '/dali/scan'],
+  ]);
+
+  devices.splice(0, devices.length,
+    { id: 1, name: 'After', line: 0, address: 0, available: true, groups: [2], daliTypes: [6], status: {} },
+    { id: 3, name: 'Added', line: 0, address: 2, available: true, groups: [], daliTypes: [6], status: {} });
+  await h.advance(10_000);
+
+  const last = h.admin.status().last;
+  assert.equal(last.outcome, 'done');
+  assert.equal(last.changes.complete, true);
+  assert.deepEqual(last.changes.added.map((d) => d.id), [3]);
+  assert.deepEqual(last.changes.removed.map((d) => d.id), [2]);
+  assert.deepEqual(last.changes.changed.map((d) => d.id), [1]);
+  assert.deepEqual(last.changes.changed[0].changes.map((c) => c.field), ['name', 'groups']);
+  assert.equal(h.finished[0].changes.complete, true, 'the HA callback gets the same report');
+});
+
+test('a device-list read failure never blocks the scan and produces an unknown report', async () => {
+  const h = harness({ failDevicesGet: true, scanStates: ['done'] });
+  assert.equal((await h.admin.startScan('refresh')).ok, true);
+  await h.advance(10_000);
+  const last = h.admin.status().last;
+  assert.equal(last.outcome, 'done');
+  assert.equal(last.changes.complete, false);
+  assert.match(last.changes.error, /before scan/);
+  assert.equal(h.finished.length, 1, 'the HA reload still runs');
+});
+
+test('cancelling during the baseline read cannot start a late scan', async () => {
+  let entered;
+  const waiting = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const h = harness({ devicesGetHook: async () => { entered(); await gate; } });
+  const starting = h.admin.startScan('refresh');
+  await waiting;
+  assert.equal((await h.admin.cancelScan()).ok, true);
+  release();
+  const r = await starting;
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 409);
+  assert.equal(h.gw.requests.some((q) => q.method === 'POST'), false, 'no late scan and no gateway cancel are needed');
+});
+
 // ── Names and groups ────────────────────────────────────────────────────────
 
 test('a device update sends only name and groups, cleaned', async () => {
@@ -344,6 +402,14 @@ test('the device list is read and trimmed to what the page shows', async () => {
   assert.equal(r.devices.length, 1);
   assert.equal(r.devices[0].name, 'Line 0 DALI 00');
   assert.equal(r.devices[0].features, undefined);
+});
+
+test('a malformed device list is an error, not an empty list that looks like mass deletion', async () => {
+  const h = harness({ devices: null });
+  const r = await h.admin.listDevices();
+  assert.equal(r.reachable, true);
+  assert.match(r.error, /invalid device list/);
+  assert.deepEqual(r.devices, []);
 });
 
 test('an unreachable gateway gives an empty list and a reason, not a throw', async () => {
