@@ -404,6 +404,12 @@ test('a scan from the panel: exact body to the gateway, our own traffic marked, 
   assert.equal((await post('/api/gateway/scan', {})).status, 400, 'no mode is not a default mode');
   const started = await post('/api/gateway/scan', { mode: 'extend' });
   assert.equal(started.status, 200);
+  // The baseline has already been read. Change the list while the scan runs so
+  // the finished report has real additions and edits to describe.
+  gw.setDevices([
+    { id: 1, name: 'Line 0 renamed', type: 'dimmable', line: 0, address: 0, available: true, groups: [2], daliTypes: [6], status: {} },
+    { id: 2, name: 'New driver', type: 'dimmable', line: 0, address: 1, available: true, groups: [], daliTypes: [6], status: {} },
+  ]);
 
   // Gear blinking during a scan looks exactly like the Gira calibration
   // confirmation: three off/on cycles on one address inside five seconds.
@@ -429,6 +435,14 @@ test('a scan from the panel: exact body to the gateway, our own traffic marked, 
   assert.equal(last.after.ha_reload.ok, true);
   assert.deepEqual(ha.reloads, ['/api/config/config_entries/entry/lunatone-1/reload']);
   assert.deepEqual(last.after.missing_entities, []);
+  assert.equal(last.changes.complete, true);
+  assert.deepEqual(last.changes.added.map((d) => d.id), [2]);
+  assert.deepEqual(last.changes.removed, []);
+  assert.deepEqual(last.changes.changed.map((d) => d.id), [1]);
+  assert.deepEqual(last.changes.changed[0].changes.map((c) => c.field), ['name', 'groups']);
+  assert.deepEqual(last.changes.changed[0].mappings, [
+    { knob: 3, entity: 'light.line_0_dali_00', byTarget: true, byGear: false },
+  ]);
 
   const events = read(dir);
   const blink = events.find((e) => e.kind === 'alert' && e.alert === 'calibration_saved');

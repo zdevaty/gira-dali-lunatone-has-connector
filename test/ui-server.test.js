@@ -307,12 +307,12 @@ test('saving without a device map configured says so', async () => {
 
 // ── Gateway devices and scans ───────────────────────────────────────────────
 
-function fakeGatewayAdmin() {
+function fakeGatewayAdmin(last = null) {
   const calls = [];
   return {
     calls,
     listDevices: async () => ({ reachable: true, error: null, devices: [{ id: 1, name: 'Line 0 DALI 00', address: 0, groups: [] }] }),
-    status: () => ({ active: false, settling: false, mode: null, gateway: null, last: null }),
+    status: () => ({ active: false, settling: false, mode: null, gateway: null, last }),
     startScan: async (mode) => { calls.push(['scan', mode]); return mode === 'refresh' ? { ok: true, status: {} } : { ok: false, code: 400, error: 'unknown scan mode' }; },
     cancelScan: async () => { calls.push(['cancel']); return { ok: false, code: 409, error: 'no scan is running' }; },
     updateDevice: async (id, body) => { calls.push(['update', id, body]); return { ok: true, device: { id, ...body } }; },
@@ -352,6 +352,59 @@ test('the gateway list includes saved knob references for removal warnings', asy
   assert.deepEqual(body.devices[0].mappings, [
     { knob: 4, entity: 'light.line_0_dali_00', byTarget: true, byGear: true },
     { knob: 5, entity: 'light.explicit', byTarget: true, byGear: false },
+  ]);
+  await h.cleanup();
+});
+
+test('the scan report carries saved knob references for changed device records', async () => {
+  const last = { finished_at: '2026-12-18T00:00:00Z', outcome: 'done', changes: {
+    complete: true, error: null,
+    added: [{ id: 1, name: 'Added', line: 0, address: 0, groups: [] }],
+    removed: [], changed: [], unchanged: 0,
+  } };
+  const h = await harness({
+    gateway: fakeGatewayAdmin(last),
+    devices: fakeDevices({ 3: { entity: 'light.line_0_dali_00', gear: 'short0' } }),
+  });
+  const body = await (await h.get('/api/gateway/scan')).json();
+  assert.deepEqual(body.last.changes.added[0].mappings, [
+    { knob: 3, entity: 'light.line_0_dali_00', byTarget: true, byGear: true },
+  ]);
+  await h.cleanup();
+
+  const unknown = await harness({ gateway: fakeGatewayAdmin({ outcome: 'done', changes: {
+    complete: false, error: 'before scan: timeout', added: null, removed: null, changed: null, unchanged: null,
+  } }) });
+  const unavailable = await (await unknown.get('/api/gateway/scan')).json();
+  assert.equal(unavailable.last.changes.complete, false);
+  assert.equal(unavailable.last.changes.added, null);
+  await unknown.cleanup();
+});
+
+test('an address change reports knob mappings from both the old and new address', async () => {
+  const last = { outcome: 'done', changes: {
+    complete: true, error: null, added: [], removed: [], unchanged: 0,
+    changed: [{
+      id: 1, name: 'Moved', line: 0, address: 7,
+      previous: { id: 1, name: 'Moved', line: 0, address: 0 },
+      changes: [{ field: 'address', before: 0, after: 7 }],
+    }],
+  } };
+  const h = await harness({
+    gateway: fakeGatewayAdmin(last),
+    devices: fakeDevices({
+      3: { entity: 'light.oldgear', gear: 'short0' },
+      4: { entity: 'light.newgear', gear: 'short7' },
+      5: { entity: 'light.line_0_dali_00' },
+    }),
+  });
+  const body = await (await h.get('/api/gateway/scan')).json();
+  const changed = body.last.changes.changed[0];
+  assert.equal(changed.previous, undefined, 'the duplicate previous record is not sent to the browser');
+  assert.deepEqual(changed.mappings, [
+    { knob: 3, entity: 'light.oldgear', byTarget: false, byGear: true },
+    { knob: 4, entity: 'light.newgear', byTarget: false, byGear: true },
+    { knob: 5, entity: 'light.line_0_dali_00', byTarget: true, byGear: false },
   ]);
   await h.cleanup();
 });

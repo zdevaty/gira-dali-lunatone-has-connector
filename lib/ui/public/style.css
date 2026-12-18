@@ -220,6 +220,9 @@ main { padding: .8rem; max-width: 60rem; margin: 0 auto; }
 }
 .scan-actions { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
 .scan-choice .hint { margin: .3rem 0 0; }
+.scan-report h3 { font-size: .85rem; margin: .8rem 0 .3rem; }
+.scan-change { padding: .45rem .6rem; margin-bottom: .35rem; }
+.scan-change .said { margin-top: .2rem; white-space: normal; }
 .confirm { border-left: 3px solid var(--accent); padding: .2rem 0 .2rem .7rem; margin: .4rem 0; }
 .confirm ul { margin: .3rem 0 .6rem; padding-left: 1.1rem; }
 .progress-head { display: flex; align-items: center; gap: .5rem; justify-content: space-between; }
