@@ -23,10 +23,11 @@ configuration:
     name: Device management from the panel
     description: >-
       Lets the Devices and Gateway pages scan for new devices, rename them,
-      change their groups, blink a light, read diagnostics and scenes, and set
-      the gateway's polling, clock, location and zones. Only ever when you press
-      the button. Off makes both pages read-only. Re-addressing the whole
-      installation is never possible from this app.
+      change their groups, remove one stale stored record, blink a light, read
+      diagnostics and scenes, and set the gateway's polling, clock, location and
+      zones. Only ever when you press the button. Off makes both pages read-only.
+      Bulk deletion and re-addressing the whole installation are never possible
+      from this app.
   diagnostics_interval_hours:
     name: Read driver diagnostics every (hours)
     description: >-

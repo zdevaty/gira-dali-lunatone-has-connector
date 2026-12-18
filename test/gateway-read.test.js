@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   wallTime, zonedToEpoch, parseGatewayDateTime, formatGatewayDateTime, isValidTimeZone,
 } from '../lib/zoned-time.js';
-import { analyseClock, resolveTargets, describeAutomations, knobsFor } from '../lib/gateway-read.js';
+import { analyseClock, resolveTargets, describeAutomations, knobsFor, mappingReferences } from '../lib/gateway-read.js';
 
 // ── Wall time in a zone ─────────────────────────────────────────────────────
 
@@ -94,6 +94,21 @@ test('knobs are only found through a known driver, and only on line 0', () => {
   assert.deepEqual(knobsFor(devices[0], map), [{ knob: 5, entity: 'light.kitchen' }]);
   assert.deepEqual(knobsFor(devices[1], map), [], 'no driver in the map, no claim');
   assert.deepEqual(knobsFor(devices[2], map), [], 'the map carries no line');
+});
+
+test('device removal warnings include both write targets and gear cross-checks', () => {
+  const map = {
+    5: { entity: 'light.line_0_dali_00', gear: 'short0' },
+    6: { entity: 'light.hall', target: { type: 'device', id: 1 } },
+    7: { entity: 'light.other', target: { type: 'device', id: 2 } },
+    8: { entity: 'light.legacy', gear: 'short0' },
+  };
+  assert.deepEqual(mappingReferences(devices[0], map), [
+    { knob: 5, entity: 'light.line_0_dali_00', byTarget: true, byGear: true },
+    { knob: 6, entity: 'light.hall', byTarget: true, byGear: false },
+    { knob: 8, entity: 'light.legacy', byTarget: false, byGear: true },
+  ]);
+  assert.deepEqual(mappingReferences(devices[2], map), [], 'gear addresses in the map carry no line');
 });
 
 test('an automation that changes a knob-driven light says which knob', () => {

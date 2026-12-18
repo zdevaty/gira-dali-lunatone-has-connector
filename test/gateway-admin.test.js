@@ -20,6 +20,17 @@ function fakeGateway({ scanStates = ['in progress', 'done'], devices = [], failP
     const body = init.body ? JSON.parse(init.body) : undefined;
     requests.push({ method, path: pathname, body });
     if (method === 'GET' && pathname === '/devices') return reply(200, { devices, timeSignature: {} });
+    const deviceMatch = /^\/device\/(\d+)$/.exec(pathname);
+    if (method === 'GET' && deviceMatch) {
+      const device = devices.find((d) => d.id === Number(deviceMatch[1]));
+      return device ? reply(200, device) : reply(404, { detail: 'device not found' });
+    }
+    if (method === 'DELETE' && deviceMatch) {
+      const index = devices.findIndex((d) => d.id === Number(deviceMatch[1]));
+      if (index < 0) return reply(404, { detail: 'device not found' });
+      devices.splice(index, 1);
+      return reply(200, {});
+    }
     if (method === 'POST' && pathname === '/dali/scan') {
       if (failPost) return reply(failPost, { detail: 'scan already running' });
       return reply(200, scanModel('in progress'));
@@ -264,6 +275,63 @@ test('validateDeviceUpdate says what is wrong in words', () => {
   const r = validateDeviceUpdate({ name: 'ok', colour: 'red' });
   assert.equal(r.ok, false);
   assert.match(r.problems.join(), /"colour" cannot be changed/);
+});
+
+// ── Removing one stale record ─────────────────────────────────────────────
+
+test('a single record delete checks the displayed record, sends no body, and reloads afterwards', async () => {
+  const deleted = [];
+  const h = harness({ devices: [{ id: 1, name: 'Old driver', address: 4, line: 0 }] }, {
+    onDeviceDeleted: async (device) => { deleted.push(device); return { ha_reload: { ok: true } }; },
+  });
+  const r = await h.admin.deleteDevice(1, { address: 4, name: 'Old driver' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.after, { ha_reload: { ok: true } });
+  assert.deepEqual(deleted, [{ id: 1, address: 4, name: 'Old driver' }]);
+  assert.deepEqual(h.gw.requests.map((q) => [q.method, q.path, q.body]), [
+    ['GET', '/device/1', undefined],
+    ['DELETE', '/device/1', undefined],
+  ]);
+  assert.ok(h.logs.some((e) => e.kind === 'gateway_write' && e.action === 'device_delete' && e.id === 1));
+  assert.equal(h.admin.busy(), null, 'record deletion puts no traffic on the bus');
+});
+
+test('a record that changed since the panel loaded is not deleted', async () => {
+  const h = harness({ devices: [{ id: 1, name: 'New name', address: 4, line: 0 }] });
+  const r = await h.admin.deleteDevice(1, { address: 4, name: 'Old name' });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 409);
+  assert.deepEqual(r.current, { id: 1, address: 4, name: 'New name' });
+  assert.equal(h.gw.requests.some((q) => q.method === 'DELETE'), false);
+});
+
+test('a delete with missing or stale confirmation data never reaches the gateway', async () => {
+  const h = harness({ devices: [{ id: 1, name: 'Old', address: 4 }] });
+  for (const [id, expected] of [
+    [0, { address: 4, name: 'Old' }],
+    [1, null],
+    [1, { name: 'Old' }],
+    [1, { address: 4, name: 'Old', extra: true }],
+    [1, { address: -1, name: 'Old' }],
+    [1, { address: 4, name: 3 }],
+  ]) {
+    const r = await h.admin.deleteDevice(id, expected);
+    assert.equal(r.ok, false, JSON.stringify(expected));
+    assert.equal(r.code, 400);
+  }
+  assert.equal(h.gw.requests.length, 0);
+  assert.equal((await h.admin.deleteDevice(99, { address: 4, name: 'Old' })).code, 404);
+  assert.equal(h.gw.requests.some((q) => q.method === 'DELETE'), false);
+});
+
+test('a record cannot be deleted while a scan or another activity is running', async () => {
+  const h = harness({ devices: [{ id: 1, name: 'Old', address: 4 }], scanStates: ['in progress'] });
+  await h.admin.startScan('refresh');
+  const r = await h.admin.deleteDevice(1, { address: 4, name: 'Old' });
+  assert.equal(r.code, 409);
+  assert.equal(h.gw.requests.some((q) => q.method === 'DELETE'), false);
+  assert.equal(h.gw.requests.some((q) => q.method === 'GET' && q.path === '/device/1'), false);
+  await h.admin.cancelScan();
 });
 
 // ── Reads ───────────────────────────────────────────────────────────────────

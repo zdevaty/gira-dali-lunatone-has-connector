@@ -86,8 +86,9 @@ from your network.
   should drive and move on. Saving applies immediately, with no restart.
 - **Tuning** — how the knobs feel: step sizes, gains, the brightness floor,
   timing. Applied at the next turn, no restart.
-- **Devices** — the gateway's device list: scan for new devices, names, groups,
-  blink, scenes, diagnostics, and DALI-2 sensors.
+- **Devices** — the gateway's device list: reload stored records, re-read or
+  extend the bus, remove one stale record, edit names and groups, blink, scenes,
+  diagnostics, and DALI-2 sensors.
 - **Gateway** — bus power, the gateway's clock, polling, what it runs by itself,
   zones, and a history of its setup.
 - **Health** — uptime, frame rate, memory, event-loop lag, reconnects, capture
@@ -198,22 +199,34 @@ The chain, and who does what:
 | Knob event mode (device/instance addressing) | still **DALI Cockpit** — the gateway API has no setting for it |
 | Which knob drives which light | **Commission** |
 
-**Refresh device list** re-reads the devices that already have addresses and
-changes nothing on them. Use it when a device shows as missing or not
-responding.
+**Reload list** only reads the gateway's stored records; it puts no frames on
+the bus. Use it after changing devices in DALI Cockpit or on the gateway's own
+page. It does not query the drivers, so it cannot discover a bus change by
+itself.
 
+**Re-read addressed devices…** queries the devices that already have addresses
+and updates what the gateway knows. It keeps their addresses and adds nothing.
 **Add new devices…** is the gateway's *system extension*: devices without an
-address get one, and devices that have one keep it. It asks you to confirm,
-because it puts a lot of traffic on the bus and the knobs may not respond until
-it finishes. Afterwards the app reloads the Lunatone integration and checks
-that every light a knob is mapped to still exists; the result is shown on the
-page with a button to go and map a knob.
+address get one, and devices that have one keep it. Both scans ask for
+confirmation because they put a lot of traffic on the bus and the knobs may not
+respond until they finish. Afterwards the app reloads the Lunatone integration
+and checks that every light a knob is mapped to still exists; the result is
+shown on the page with a button to go and map a knob.
+
+**Remove record…** on a device card removes one stale entry from the gateway's
+list after a second confirmation. It does **not** clear the driver's address or
+configuration, and it does not edit `devices.json`. If the driver is still
+addressed, a later bus re-read can discover it again. Before deleting, the app
+re-reads the record and refuses if its name or address changed since the page
+loaded. The confirmation shows any saved knob entries that reference the
+device; afterwards Home Assistant is asked to reload, and any mapped lights
+that disappeared are reported so you can repair them on **Commission**.
 
 What the app will **not** do, on purpose: a *new installation* (the gateway
 deletes every device and re-addresses the whole bus, which would break every
-knob mapping and every Home Assistant entity), raw DALI frames, deleting
-devices, reset or reboot. Use DALI Cockpit or the gateway's own page for those,
-knowing what they do.
+knob mapping and every Home Assistant entity), bulk deletion, raw DALI frames,
+reset or reboot. Use DALI Cockpit or the gateway's own page for those, knowing
+what they do.
 
 On a device's card:
 

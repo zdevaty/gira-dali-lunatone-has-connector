@@ -8,9 +8,9 @@ Endpoints that put frames on the bus or change the gateway are dangerous here.
 Everything the bridge may request is one table in `lib/gateway-http.js`, each
 entry marked read, bus or config, with its body checked before sending;
 `test/gateway-http.test.js` pins the table and `test/contract.test.js` checks
-the bodies and the fake gateway against this schema. Of the endpoints below,
-only the scan's two safe modes and `POST /device/{id}/control` for a blink
-(`dimmable` or `switchable` alone) are reachable:
+the bodies and the fake gateway against this schema. That table, not this short
+summary, is authoritative. In particular, only the scan's two explicit safe
+bodies are reachable, and deletion is limited to one checked stored record:
 
 | Endpoint | Why it matters |
 |---|---|
@@ -20,7 +20,8 @@ only the scan's two safe modes and `POST /device/{id}/control` for a blink
 | `GET /device/{id}/energyReporting`, `/diagnosticsMaintenance` | GETs, but answered by querying the driver over the bus |
 | `PUT /settings`, `POST /ethernet`, `PUT /info` | Gateway settings; `dali_ping` and logging, network, name |
 | `POST/PUT/DELETE /automations/…` | Automations that act on the bus by themselves |
-| `DELETE /devices`, `DELETE /reset`, `POST /reboot` | Self-explanatory |
+| `DELETE /device/{id}` | Removes one stored record only; does not change the driver. Reachable only after a fresh name/address check and explicit panel confirmation |
+| `DELETE /devices`, `DELETE /reset`, `POST /reboot` | Bulk deletion, reset or reboot; never reachable |
 
 Plus `GET /info` for the liveness probe, which also carries each line's bus
 power (`lines.*.lineStatus`).

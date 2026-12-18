@@ -96,8 +96,8 @@ Seven hops. We own one of them. Two consequences worth saying out loud:
      an empty body are an addressing extension, not a no-op.
    - `PUT /device/{id}` with `name` and `groups` only. Groups live in the
      device, so that is a bus write too.
-   - A path allow-list; raw `sendDali16/24`, light control, `DELETE`, reset and
-     reboot cannot be reached. A test scans the source for them.
+   - A path allow-list; raw `sendDali16/24`, light control, bulk `DELETE`, reset
+     and reboot cannot be reached. A test scans the source for them.
    - Every request is a `gateway_write` capture line at every capture level.
      Alerts raised by scan traffic carry `during_scan`, and gear learning
      ignores levels seen during a scan.
@@ -137,6 +137,18 @@ Seven hops. We own one of them. Two consequences worth saying out loud:
    mirror: the official Lunatone integration still exposes the lights, so
    Adaptive Lighting and automations are untouched. `HA_TOKEN` is now required
    only for the status sensors, not for control.
+
+   *Amended 18 Dec 2026, at the user's request: commissioning cleanup.* The
+   Devices page now distinguishes **Reload list** (`GET /devices`, stored data,
+   no bus traffic) from the two confirmed bus scans. It also permits removing
+   ONE stale stored record with `DELETE /device/{id}`, classified `config` and
+   carrying no body. The panel asks twice, shows saved knob references, and the
+   backend re-reads the record immediately before deletion and refuses if its
+   displayed name or address changed. Deletion excludes scans and other
+   activities, never edits `devices.json`, reloads the Lunatone integration,
+   and reports mapped lights that disappeared. The driver's address and
+   configuration are not changed, so a later scan can rediscover it. Bulk
+   `DELETE /devices` remains unreachable.
    - **bus**, button only: re-reading scenes (`POST /device/{id}/scenes`) and
      sensors (`POST /sensors`).
    - **bus**, button -- *or on a schedule, only if `diagnostics_interval_hours`
@@ -158,7 +170,8 @@ Seven hops. We own one of them. Two consequences worth saying out loud:
 
    Still unreachable: raw frames, group/broadcast/zone control, settings
    stored in drivers, `PUT /settings`, `PUT /info`, network settings, creating
-   or changing automations, deleting anything, reset, reboot.
+   or changing automations, bulk deletion, reset, reboot. The single-record
+   exception above is the only deletion.
 
    Deeper device configuration (fade time, min/max and power-on level, colour
    limits) would mean raw DALI configuration frames. **Not built**, and it
@@ -435,12 +448,15 @@ all. The controller reads every value at use time (`setTuning`), so a save
 takes effect at the next report without disturbing a gesture in progress.
 Every change is a `tuning` line in the capture with before and after.
 
-**Devices** — *added 16 Sep 2026.* The gateway's own device list with status
-flags, name and group editing, and the two scans, with progress, cancel, and
-the Lunatone integration reloaded in Home Assistant afterwards. Each card also
-has blink, scenes (last known, or re-read from the driver) and diagnostics
-(energy, lamp hours against rated life, temperature, fault flags). DALI-2
-sensors are listed below the devices. See constraint 1.
+**Devices** — *added 16 Sep 2026, commissioning cleanup added 18 Dec 2026.* The
+gateway's own device list with status flags, name and group editing, a stored-list
+reload that puts no traffic on the bus, and the two confirmed scans, with progress,
+cancel, and the Lunatone integration reloaded in Home Assistant afterwards. One
+stale record can be removed after a fresh name/address check and a second
+confirmation; saved knob references are shown and the map itself is never edited.
+Each card also has blink, scenes (last known, or re-read from the driver) and
+diagnostics (energy, lamp hours against rated life, temperature, fault flags).
+DALI-2 sensors are listed below the devices. See constraint 1.
 
 **Gateway** — *added 16 Sep 2026.* The gateway itself: firmware (against the
 one the decoder was checked with), each line's bus power and send blocks, its

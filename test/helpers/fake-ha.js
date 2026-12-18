@@ -2,11 +2,12 @@
 // state, and the service calls and state writes it records.
 import http from 'node:http';
 
-export function createFakeHa({ brightness = 128, kelvin = 4000, areaLights = [], config = { time_zone: 'Europe/Prague', latitude: 50.0875, longitude: 14.4213 } } = {}) {
+export function createFakeHa({ brightness = 128, kelvin = 4000, areaLights = [], lights = null, config = { time_zone: 'Europe/Prague', latitude: 50.0875, longitude: 14.4213 } } = {}) {
   const calls = [];
   const templates = [];
   const states = [];
   const reloads = [];
+  let lightList = lights ?? [{ entity_id: 'light.line_0_dali_00', state: 'on', attributes: { friendly_name: 'Line 0 DALI 00', supported_color_modes: ['color_temp'] } }];
   const server = http.createServer((req, res) => {
     const json = (body) => {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -30,9 +31,7 @@ export function createFakeHa({ brightness = 128, kelvin = 4000, areaLights = [],
       return;
     }
 
-    if (req.method === 'GET' && req.url === '/api/states') {
-      return json([{ entity_id: 'light.line_0_dali_00', state: 'on', attributes: { friendly_name: 'Line 0 DALI 00', supported_color_modes: ['color_temp'] } }]);
-    }
+    if (req.method === 'GET' && req.url === '/api/states') return json(lightList);
 
     if (req.method === 'GET' && req.url.startsWith('/api/config/config_entries/entry?')) {
       return json([{ entry_id: 'lunatone-1', domain: 'lunatone' }]);
@@ -86,6 +85,7 @@ export function createFakeHa({ brightness = 128, kelvin = 4000, areaLights = [],
     templates,
     states,
     reloads,
+    setLights: (list) => { lightList = list; },
     listen: () => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port))),
     close: () => new Promise((r) => server.close(() => r())),
   };

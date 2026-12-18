@@ -11,8 +11,9 @@ so the knobs keep working while Home Assistant is down; HA still mirrors the lig
 entities via the official Lunatone integration, so Adaptive Lighting and automations are
 unaffected. The
 panel's Devices and Gateway pages can ask the gateway API for a scan (never a new
-installation), a device's name or groups, a blink, diagnostics and scene reads, and the
-gateway's polling, clock, location and zones -- each on a button press. Diagnostics can
+installation), a device's name or groups, removal of one stale stored record (never
+bulk deletion), a blink, diagnostics and scene reads, and the gateway's polling,
+clock, location and zones -- each on a button press. Diagnostics can
 also run on a schedule, only if `diagnostics_interval_hours` is set. Every request the
 bridge may make is one table in `lib/gateway-http.js`; see `docs/DESIGN.md` constraint 1.
 
@@ -45,7 +46,7 @@ npm test   # 147 tests, all offline
 | `LOG_DIR` | — | **Required.** Directory for JSONL logs. |
 | `CONTROL_ENABLED` | `true` | `false` = log only, never call HA. |
 | `HA_URL` | `http://localhost:8123` | Home Assistant base URL. |
-| `HA_TOKEN` | — | Required only when `HA_SENSORS` is on (or for the panel's light picker and the integration reload after a scan). Knob control talks to the gateway directly. |
+| `HA_TOKEN` | — | Required only when `HA_SENSORS` is on (or for the panel's light picker and the integration reload after device-list changes). Knob control talks to the gateway directly. |
 | `DEVICE_MAP` | — | Required when control is enabled. Path to the JSON below. |
 | `FLUSH_MS` | `200` | Minimum gap between HA calls per device. |
 | `SPEED_CURVE` | `2,25,55,80` | Step size for each of the encoder's four rotation speeds, slowest first. |
@@ -420,7 +421,7 @@ Console output is one line per event, meant for `journalctl -f`:
 | `gateway_socket_stalled` | The gateway answers HTTP but the monitor socket has gone quiet. The socket is abandoned and reconnected. |
 | `gateway_probe_unavailable` | No probe endpoint on this firmware, so stall detection is **off** — silence alone cannot tell a dead socket from a quiet bus. |
 | `gateway_bus_errors` | The gateway reports bus faults of its own. Once per distinct fault, not once per probe. |
-| `device_map_problem` | One `devices.json` entry was skipped. The rest of the map is in force. |
+| `device_map_problem` | One `devices.json` entry was skipped, or a mapped light disappeared after a gateway device-list change. The rest of the map is in force. |
 | `dali_bus_power_lost` / `dali_bus_power_low` / `dali_bus_power_restored` / `dali_line_unreachable` | A line's status in the gateway's `/info`, read by the liveness probe. On change only. |
 | `gateway_send_blocked` / `gateway_send_unblocked` | The gateway reports it cannot send on a line (initialising, quiescent, macro running, buffer full). |
 | `gateway_config_changed` | A setup snapshot differs from the previous one and no `gateway_write` happened in between. |
@@ -428,6 +429,7 @@ Console output is one line per event, meant for `journalctl -f`:
 | `gateway_clock_drift` / `gateway_clock_ok` / `gateway_clock_unreadable` / `gateway_timezone_mismatch` | The gateway's clock, checked every 15 minutes. |
 | `driver_reports_failure` | A diagnostics read found DALI part 253 failure flags set. |
 | `identify_restore_failed` | A blink could not restore the light. |
+| `gateway_device_delete_failed` | The gateway refused or failed a requested single-record removal. Nothing else was deleted. |
 | `diagnostics_pass_abandoned` | A scheduled diagnostics pass waited ten minutes for a quiet bus and gave up until the next interval. |
 | `uncaught_exception` / `unhandled_rejection` | Written to the capture just before exiting non-zero. |
 
@@ -522,9 +524,9 @@ lib/lock.js         one instance per machine
 lib/liveness.js     read-only gateway probe; half-open socket detection
 lib/gateway-http.js   every request the bridge may make of the gateway, in one table, with body checks
 lib/gateway-control.js  the knob path's actuator: light level / on-off / DT8 kelvin writes to the gateway
-lib/gateway-admin.js  bus activities: scans, names and groups, identify, diagnostics, scene/sensor re-reads
+lib/gateway-admin.js  scans, names/groups, checked single-record removal, identify, diagnostics, scene/sensor re-reads
 lib/gateway-config.js gateway settings: polling, clock, location, zones mirrored from HA areas
-lib/gateway-read.js   stored gateway data, automation targets resolved to devices and knobs, clock drift
+lib/gateway-read.js   stored gateway data, automation/knob targets resolved to devices, clock drift
 lib/gateway-snapshot.js  setup copies, written on change, and their diff
 lib/gateway-watch.js  clock and firmware checks; markers when a gateway schedule is due
 lib/gateway-telemetry.js  diagnostics and sensor values, optional scheduled read, HA entities

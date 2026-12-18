@@ -90,9 +90,10 @@ options:
   # Off by default: it creates entities in Home Assistant.
   ha_sensors: false
   # The panel's buttons that reach the bus or change the gateway: scans, device
-  # names and groups, blink, diagnostics and scene reads, polling, clock,
-  # location and zones. Off makes the Devices and Gateway pages read-only. A
-  # new installation (re-addressing everything) is not possible either way.
+  # names and groups, removing one stale stored record, blink, diagnostics and
+  # scene reads, polling, clock, location and zones. Off makes the Devices and
+  # Gateway pages read-only. Bulk deletion and re-addressing everything are not
+  # possible either way.
   device_management: true
   # 0 = never. Otherwise every driver's energy and diagnostics are read over
   # the bus this often -- the one thing the app puts on the bus without a

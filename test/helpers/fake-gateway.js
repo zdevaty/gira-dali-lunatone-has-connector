@@ -115,6 +115,12 @@ export function createFakeGateway() {
         let hit;
 
         if (req.method === 'GET' && (hit = m(/^\/device\/(\d+)$/))) return device(hit[1]) ? json(200, device(hit[1])) : json(404, { detail: 'device not found' });
+        if (req.method === 'DELETE' && (hit = m(/^\/device\/(\d+)$/))) {
+          const index = devices.findIndex((d) => d.id === Number(hit[1]));
+          if (index < 0) return json(404, { detail: 'device not found' });
+          devices.splice(index, 1);
+          return json(200, {});
+        }
         if (req.method === 'PUT' && (hit = m(/^\/device\/(\d+)$/))) {
           const d = device(hit[1]);
           if (!d) return json(404, { detail: 'device not found' });

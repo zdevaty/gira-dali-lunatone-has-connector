@@ -122,6 +122,8 @@ main { padding: .8rem; max-width: 60rem; margin: 0 auto; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 @media (prefers-color-scheme: dark) { .btn-primary { color: #1a1408; } }
+.btn-danger { color: var(--bad); border-color: var(--bad); }
+.btn-danger:hover { background: var(--bad-soft); }
 .btn[disabled] { opacity: .5; cursor: default; }
 
 .stream {
@@ -210,6 +212,8 @@ main { padding: .8rem; max-width: 60rem; margin: 0 auto; }
 .banner.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
 
 /* ── Devices ────────────────────────────────────────────────────────────── */
+.list-actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .6rem 0 .2rem; }
+.list-actions .hint { margin: 0; }
 .scanbox {
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   padding: .7rem .8rem; margin-bottom: .8rem;
@@ -235,6 +239,9 @@ main { padding: .8rem; max-width: 60rem; margin: 0 auto; }
 .driven { font-size: .78rem; color: var(--soft); margin-top: .35rem; }
 .dev-actions { display: flex; gap: .4rem; align-items: center; margin-top: .5rem; flex-wrap: wrap; }
 .dev-actions .hint { margin: 0; flex: 1; }
+.remove-record { margin-top: .6rem; padding-top: .55rem; border-top: 1px solid var(--line); }
+.danger-zone { border-left-color: var(--bad); background: var(--bad-soft); border-radius: 0 var(--radius) var(--radius) 0; padding: .55rem .7rem; }
+.danger-zone p { margin: .3rem 0; }
 
 /* ── Health ─────────────────────────────────────────────────────────────── */
 .cards { display: grid; gap: .55rem; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }

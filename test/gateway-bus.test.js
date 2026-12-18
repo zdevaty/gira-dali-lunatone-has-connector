@@ -148,6 +148,19 @@ test('the device list says which lights can be identified', async (t) => {
   assert.deepEqual(list.devices.map((d) => [d.id, d.identifiable]), [[1, true], [2, true], [3, false]]);
 });
 
+test('single-record deletion goes over real HTTP without a body and removes only that record', async (t) => {
+  const h = await setup();
+  t.after(h.close);
+  const r = await h.admin.deleteDevice(1, { address: 2, name: 'Kitchen' });
+  assert.equal(r.ok, true);
+  const del = h.gw.adminRequests.find((q) => q.method === 'DELETE');
+  assert.equal(del.path, '/device/1');
+  assert.equal(del.body, undefined);
+  const list = await h.admin.listDevices();
+  assert.deepEqual(list.devices.map((d) => d.id), [2, 3]);
+  assert.equal(h.admin.busy(), null);
+});
+
 test('stopping mid-blink cuts it short and still puts the light back', async (t) => {
   const h = await setup({ adminOptions: { blinkMs: 40 } });
   t.after(h.close);

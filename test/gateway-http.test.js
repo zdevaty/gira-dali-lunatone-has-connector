@@ -31,6 +31,7 @@ test('the bridge may make exactly these requests, and each is what it says it is
     'bus POST ^/dali/scan$',
     'bus POST ^/dali/scan/cancel$',
     'bus PUT ^/device/\\d+$',
+    'config DELETE ^/device/\\d+$',
     'bus POST ^/device/\\d+/control$',
     'bus POST ^/group/\\d+/control$',
     'bus GET ^/device/\\d+/energyReporting$',
@@ -54,9 +55,9 @@ test('every allowed request exists in the gateway\'s own API, so none is a typo'
   }
 });
 
-test('nothing that deletes, resets, reboots, sends raw frames or controls broadcast/zones is allowed', () => {
+test('nothing that bulk-deletes, resets, reboots, sends raw frames or controls broadcast/zones is allowed', () => {
   const dangerous = [
-    ['DELETE', '/devices'], ['DELETE', '/device/1'], ['DELETE', '/reset'], ['POST', '/reboot'],
+    ['DELETE', '/devices'], ['DELETE', '/reset'], ['POST', '/reboot'],
     ['POST', '/dali/sendDali16/0'], ['POST', '/dali/sendDali24/0'],
     ['POST', '/broadcast/control'], ['POST', '/zone/1/control'],
     ['PUT', '/settings'], ['PUT', '/info'], ['POST', '/ethernet'], ['DELETE', '/zones'], ['DELETE', '/zone/1'],
@@ -65,6 +66,14 @@ test('nothing that deletes, resets, reboots, sends raw frames or controls broadc
     ['GET', '/device/1/control'], ['POST', '/device/1/control/extra'], ['POST', '/device/x/control'],
   ];
   for (const [m, p] of dangerous) assert.equal(classifyGatewayRequest(m, p), null, `${m} ${p}`);
+});
+
+test('only one stored device record can be deleted, with no body; bulk deletion stays refused', () => {
+  assert.equal(classifyGatewayRequest('DELETE', '/device/1'), 'config');
+  assert.doesNotThrow(() => assertSafeGatewayBody('DELETE', '/device/1', undefined));
+  assert.throws(() => assertSafeGatewayBody('DELETE', '/device/1', { address: 0 }), /carries no body/);
+  assert.equal(classifyGatewayRequest('DELETE', '/devices'), null);
+  assert.equal(classifyGatewayRequest('DELETE', '/device/1/extra'), null);
 });
 
 test('control carries exactly one safe feature: level, on/off, recall, scene or DT8 kelvin', () => {

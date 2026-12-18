@@ -371,7 +371,7 @@ function main() {
   let lastGestureAt = null;
   let lastOwnGatewayWriteAt = null;
   // A gateway_write after which the gateway's setup may differ.
-  const CHANGES_SETUP = new Set(['scan_finished', 'device_update', 'status_polling', 'clock', 'location', 'zone_create', 'zone_update', 'scenes_read']);
+  const CHANGES_SETUP = new Set(['scan_finished', 'device_update', 'device_delete', 'status_polling', 'clock', 'location', 'zone_create', 'zone_update', 'scenes_read']);
 
   // Observability. All bounded, all read-only from the UI's point of view.
   const ring = createRing(Number(process.env.UI_RING ?? 2000));
@@ -761,31 +761,48 @@ function main() {
   // one place the bridge asks for anything to reach the bus. See
   // lib/gateway-admin.js for exactly how little that is.
   const gatewayReader = createGatewayReader({ http: gatewayHttp });
+
+  // Scans and single-record deletions both change what the Lunatone
+  // integration should expose. Reload it, then prove the saved knob map still
+  // points at lights that exist; never edit that map behind the user's back.
+  async function reloadHaAfterDeviceListChange(change) {
+    if (!ha) return { ha_reload: { ok: false, reason: 'Home Assistant is not configured' } };
+    const mapped = Object.values(deviceStore ? deviceStore.get() : {}).map((m) => m.entity);
+    const reload = await ha.reloadIntegration(config.lunatoneDomain, { viaEntities: mapped });
+    emit({ kind: 'ha_reload', domain: config.lunatoneDomain, ...reload, ...change });
+    if (!reload.ok) {
+      emit({ kind: 'alert', alert: 'ha_integration_reload_failed', domain: config.lunatoneDomain,
+        note: 'reload the Lunatone integration by hand: Settings > Devices & services > Lunatone > Reload' });
+      return { ha_reload: reload, missing_entities: null };
+    }
+    // A reload takes a moment. Then prove the knobs still point at lights
+    // that exist: a device-list change must never quietly leave a mapping dangling.
+    await new Promise((resolve) => setTimeout(resolve, config.scanReloadSettleMs));
+    const lights = await ha.listLights();
+    // Zero lights can be the real result after removing the last one. Only
+    // treat it as unknown when HA cannot answer a second, independent read.
+    if (ha.isDown() || (lights.length === 0 && !(await ha.getConfig()))) {
+      return { ha_reload: reload, missing_entities: null, lights: null };
+    }
+    const known = new Set(lights.map((l) => l.entity_id));
+    const missing = [...new Set(mapped)].filter((e) => !known.has(e));
+    for (const entity of missing) {
+      emit({ kind: 'alert', alert: 'device_map_problem', entity,
+        problem: `mapped light "${entity}" is not in Home Assistant after the gateway device list changed` });
+    }
+    return { ha_reload: reload, missing_entities: missing, lights: lights.length };
+  }
+
   gatewayAdmin = createGatewayAdmin({
     http: gatewayHttp,
     log: emit,
-    onScanFinished: async (summary) => {
-      if (!ha) return { ha_reload: { ok: false, reason: 'Home Assistant is not configured' } };
-      const mapped = Object.values(deviceStore ? deviceStore.get() : {}).map((m) => m.entity);
-      const reload = await ha.reloadIntegration(config.lunatoneDomain, { viaEntities: mapped });
-      emit({ kind: 'ha_reload', domain: config.lunatoneDomain, ...reload, scan: summary.mode });
-      if (!reload.ok) {
-        emit({ kind: 'alert', alert: 'ha_integration_reload_failed', domain: config.lunatoneDomain,
-          note: 'reload the Lunatone integration by hand: Settings > Devices & services > Lunatone > Reload' });
-        return { ha_reload: reload, missing_entities: null };
-      }
-      // A reload takes a moment. Then prove the knobs still point at lights
-      // that exist: a scan must never quietly leave a mapping dangling.
-      await new Promise((resolve) => setTimeout(resolve, config.scanReloadSettleMs));
-      const lights = await ha.listLights();
-      if (ha.isDown() || lights.length === 0) return { ha_reload: reload, missing_entities: null, lights: null };
-      const known = new Set(lights.map((l) => l.entity_id));
-      const missing = [...new Set(mapped)].filter((e) => !known.has(e));
-      for (const entity of missing) {
-        emit({ kind: 'alert', alert: 'device_map_problem', entity,
-          problem: `mapped light "${entity}" is not in Home Assistant after the scan` });
-      }
-      return { ha_reload: reload, missing_entities: missing, lights: lights.length };
+    onScanFinished: (summary) => {
+      gatewayReader.forget();
+      return reloadHaAfterDeviceListChange({ scan: summary.mode });
+    },
+    onDeviceDeleted: (device) => {
+      gatewayReader.forget();
+      return reloadHaAfterDeviceListChange({ device_delete: device.id });
     },
   });
 

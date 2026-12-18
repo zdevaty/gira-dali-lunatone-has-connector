@@ -316,6 +316,12 @@ function fakeGatewayAdmin() {
     startScan: async (mode) => { calls.push(['scan', mode]); return mode === 'refresh' ? { ok: true, status: {} } : { ok: false, code: 400, error: 'unknown scan mode' }; },
     cancelScan: async () => { calls.push(['cancel']); return { ok: false, code: 409, error: 'no scan is running' }; },
     updateDevice: async (id, body) => { calls.push(['update', id, body]); return { ok: true, device: { id, ...body } }; },
+    deleteDevice: async (id, body) => {
+      calls.push(['delete', id, body]);
+      return body.name === 'Changed'
+        ? { ok: false, code: 409, error: 'the record changed' }
+        : { ok: true, id, ...body, after: { ha_reload: { ok: true } } };
+    },
   };
 }
 
@@ -330,6 +336,23 @@ test('the gateway device list is readable, and says whether writes are allowed',
   const body = await (await h.get('/api/gateway/devices')).json();
   assert.equal(body.devices[0].name, 'Line 0 DALI 00');
   assert.equal(body.writes_enabled, false);
+  await h.cleanup();
+});
+
+test('the gateway list includes saved knob references for removal warnings', async () => {
+  const h = await harness({
+    gateway: fakeGatewayAdmin(),
+    devices: fakeDevices({
+      4: { entity: 'light.line_0_dali_00', gear: 'short0' },
+      5: { entity: 'light.explicit', target: { type: 'device', id: 1 } },
+      6: { entity: 'light.unrelated', target: { type: 'device', id: 2 } },
+    }),
+  });
+  const body = await (await h.get('/api/gateway/devices')).json();
+  assert.deepEqual(body.devices[0].mappings, [
+    { knob: 4, entity: 'light.line_0_dali_00', byTarget: true, byGear: true },
+    { knob: 5, entity: 'light.explicit', byTarget: true, byGear: false },
+  ]);
   await h.cleanup();
 });
 
@@ -349,6 +372,7 @@ test('with device management switched off, every gateway write is refused', asyn
     ['/api/gateway/scan', guarded('POST', { mode: 'refresh' })],
     ['/api/gateway/scan/cancel', guarded('POST')],
     ['/api/gateway/device/1', guarded('PUT', { name: 'x' })],
+    ['/api/gateway/device/1', guarded('DELETE', { address: 0, name: 'Line 0 DALI 00' })],
   ]) {
     const res = await h.get(p, init);
     assert.equal(res.status, 403, p);
@@ -368,6 +392,26 @@ test('scan, cancel and device updates reach the gateway module with their status
   assert.equal((await h.get('/api/gateway/device/abc', guarded('PUT', { name: 'Hall' }))).status, 404);
   assert.equal((await h.get('/api/gateway/scan', { ...guarded('POST'), body: '{nope' })).status, 400);
   assert.deepEqual(gateway.calls, [['scan', 'refresh'], ['scan', 'newInstallation'], ['cancel'], ['update', 12, { name: 'Hall' }]]);
+  await h.cleanup();
+});
+
+test('single-record deletion needs the guard and passes the displayed record for a stale-click check', async () => {
+  const gateway = fakeGatewayAdmin();
+  const h = await harness({ gateway, gatewayWrites: true });
+  const path = '/api/gateway/device/1';
+  const expected = { address: 0, name: 'Line 0 DALI 00' };
+  assert.equal((await h.get(path, { method: 'DELETE', body: JSON.stringify(expected) })).status, 403);
+  assert.equal(gateway.calls.length, 0);
+
+  const ok = await h.get(path, guarded('DELETE', expected));
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).after.ha_reload.ok, true);
+  const stale = await h.get(path, guarded('DELETE', { ...expected, name: 'Changed' }));
+  assert.equal(stale.status, 409);
+  assert.deepEqual(gateway.calls, [
+    ['delete', 1, expected],
+    ['delete', 1, { ...expected, name: 'Changed' }],
+  ]);
   await h.cleanup();
 });
 

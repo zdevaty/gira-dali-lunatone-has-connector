@@ -440,6 +440,83 @@ test('a scan from the panel: exact body to the gateway, our own traffic marked, 
   assert.equal(ha.calls.length, 0, 'no light was touched');
 });
 
+test('device removal end to end: stale click refused, HA reloaded, map left untouched', async (t) => {
+  const gw = createFakeGateway();
+  const gwPort = await gw.listen();
+  gw.setDevices([
+    { id: 1, name: 'Stale', type: 'dimmable', line: 0, address: 0, available: false, groups: [], daliTypes: [6], status: {} },
+    { id: 2, name: 'Current', type: 'dimmable', line: 0, address: 1, available: true, groups: [], daliTypes: [6], status: {} },
+  ]);
+  const ha = createFakeHa();
+  const haPort = await ha.listen();
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dali-e2e-'));
+  const mapFile = path.join(dir, 'devices.json');
+  const originalMap = JSON.stringify({ 3: { entity: 'light.line_0_dali_00', gear: 'short0' } }, null, 2) + '\n';
+  fs.writeFileSync(mapFile, originalMap);
+
+  const child = spawn(process.execPath, ['index.js'], {
+    env: {
+      ...process.env,
+      GATEWAY_IP: `127.0.0.1:${gwPort}`,
+      LOG_DIR: dir,
+      CONTROL_ENABLED: 'false',
+      DEVICE_MAP: mapFile,
+      HA_URL: `http://127.0.0.1:${haPort}`,
+      HA_TOKEN: 'fake-test-credential',
+      UI_PORT: '0',
+      SCAN_RELOAD_SETTLE_MS: '50',
+      GATEWAY_SNAPSHOTS: 'false',
+      GATEWAY_WATCH: 'false',
+      CONSOLE: 'off',
+      WATCHDOG: 'false',
+    },
+    stdio: 'ignore',
+  });
+  t.after(async () => {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    await gw.close();
+    await ha.close();
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+
+  const ui = await waitFor(() => read(dir).find((e) => e.kind === 'ui' && e.status === 'listening'));
+  const base = `http://127.0.0.1:${ui.port}`;
+  assert.match(await (await fetch(`${base}/`)).text(), /id="gw-reload"/);
+  assert.match(await (await fetch(`${base}/app.js`)).text(), /Remove record/);
+
+  const listed = await (await fetch(`${base}/api/gateway/devices`)).json();
+  assert.deepEqual(listed.devices[0].mappings, [
+    { knob: 3, entity: 'light.line_0_dali_00', byTarget: true, byGear: true },
+  ]);
+  const remove = (body) => fetch(`${base}/api/gateway/device/1`, {
+    method: 'DELETE', headers: { 'content-type': 'application/json', 'x-dali-ui': '1' }, body: JSON.stringify(body),
+  });
+
+  const stale = await remove({ address: 0, name: 'Wrong name' });
+  assert.equal(stale.status, 409);
+  assert.equal(ha.reloads.length, 0);
+  assert.equal(gw.adminRequests.some((r) => r.method === 'DELETE'), false);
+
+  // The last light was removed: zero is a real answer, not an outage.
+  ha.setLights([]);
+  const removed = await remove({ address: 0, name: 'Stale' });
+  assert.equal(removed.status, 200);
+  const body = await removed.json();
+  assert.equal(body.after.ha_reload.ok, true);
+  assert.deepEqual(body.after.missing_entities, ['light.line_0_dali_00']);
+  assert.deepEqual(ha.reloads, ['/api/config/config_entries/entry/lunatone-1/reload']);
+
+  const del = gw.adminRequests.find((r) => r.method === 'DELETE');
+  assert.equal(del.path, '/device/1');
+  assert.equal(del.body, undefined, 'the confirmation stays at the bridge; the gateway DELETE has no body');
+  const after = await (await fetch(`${base}/api/gateway/devices`)).json();
+  assert.deepEqual(after.devices.map((d) => d.id), [2]);
+  assert.equal(fs.readFileSync(mapFile, 'utf8'), originalMap, 'the saved knob map is never edited behind the user\'s back');
+  await waitFor(() => read(dir).some((e) => e.kind === 'alert' && e.alert === 'device_map_problem'));
+  assert.ok(read(dir).some((e) => e.kind === 'gateway_write' && e.action === 'device_delete'));
+  assert.equal(ha.calls.length, 0, 'no light was touched');
+});
+
 test('the gateway page end to end: identify is marked as ours, a setup copy is kept, bus power loss is an alert', async (t) => {
   const gw = createFakeGateway();
   const gwPort = await gw.listen();
