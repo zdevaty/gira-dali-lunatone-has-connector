@@ -133,10 +133,10 @@ test('fixture: press + turn right then left maps entirely to colour, never brigh
   assert.equal(h.calls.filter((c) => (c.action === 'switchOn' || c.action === 'switchOff')).length, 0);
 });
 
-test('fixture: position events after long_stop still map to colour (200ms grace window)', async () => {
+test('fixture: position events after long_stop still map to colour (750ms grace window)', async () => {
   const h = makeHarness();
   await h.feed([btn('pressed'), gen('start_right'), abs(82), abs(83), btn('long_stop')]);
-  const colourBefore = colourCalls(h.calls).length;
+  let colourBefore = colourCalls(h.calls).length;
 
   // Within the grace window: still colour. The delta is classified when the event
   // arrives, so it stays colour even though the throttled flush lands later.
@@ -146,11 +146,65 @@ test('fixture: position events after long_stop still map to colour (200ms grace 
   assert.equal(brightnessCalls(h.calls).length, 0);
   assert.ok(colourCalls(h.calls).length > colourBefore, 'grace-window position event should produce a colour call');
 
-  // Past the grace window: back to brightness.
-  await h.advance(500);
+  // The real capture had another tail report 457 ms after long_stop. It must stay
+  // colour too, rather than becoming an unintended brightness write.
+  colourBefore = colourCalls(h.calls).length;
+  await h.advance(250);
   await h.feed([abs(133)]);
   await h.advance(200);
+  assert.equal(brightnessCalls(h.calls).length, 0, 'mid-tail position event must not change brightness');
+  assert.ok(colourCalls(h.calls).length > colourBefore, 'mid-tail position event should produce a colour call');
+
+  // Past the grace window: back to brightness.
+  await h.advance(100);
+  await h.feed([abs(158)]);
+  await h.advance(200);
   assert.equal(brightnessCalls(h.calls).length, 1, 'after grace expires, position maps to brightness again');
+});
+
+test('fixture: real 285ms and 457ms encoder tails never write brightness', async () => {
+  const h = makeHarness({
+    deviceMap: { 6: { entity: 'light.line_0_dali_02_2', min_kelvin: 2700, max_kelvin: 6500, gear: 'short2' } },
+  });
+  const at = async (ms, event) => {
+    await h.advance(ms - h.now());
+    await h.feed([event]);
+  };
+  const event = (rest) => ({ kind: 'inputEvent', scheme: 'device_instance', address: 6, target: 'short6', ...rest });
+  const button = (name) => event({ instance: 0, instanceType: 'pushButton', event: name });
+  const generic = (name) => event({ instance: 1, instanceType: 'generic', event: name });
+  const position = (value) => event({ instance: 3, instanceType: 'absoluteInput', value });
+
+  // Relative timestamps from the captured A6 gesture; long_stop is at 1034 ms.
+  await at(0, button('pressed'));
+  await at(499, button('long_start'));
+  await at(658, button('long_repeat'));
+  await at(696, generic('start_left'));
+  await at(778, position(0));
+  await at(817, button('long_repeat'));
+  await at(957, position(0));
+  await at(995, button('long_repeat'));
+  await at(1034, button('long_stop'));
+  await at(1138, position(0));
+  await at(1319, position(0)); // long_stop + 285 ms
+  await at(1491, position(0)); // long_stop + 457 ms
+  await at(1572, generic('stop'));
+  await h.advance(200);
+
+  assert.equal(brightnessCalls(h.calls).length, 0, 'late encoder reports must not dim the light');
+  assert.ok(colourCalls(h.calls).length > 0, 'the held gesture should still produce colour calls');
+});
+
+test('a new unpressed rotation inside colour grace immediately returns to brightness', async () => {
+  const h = makeHarness();
+  await h.feed([btn('pressed'), gen('start_right'), abs(82), abs(90), btn('long_stop')]);
+  await h.advance(100);
+  const colourBefore = colourCalls(h.calls).length;
+
+  await h.feed([gen('start_left'), abs(120), abs(140), gen('stop')]);
+
+  assert.equal(colourCalls(h.calls).length, colourBefore, 'a fresh rotation must not inherit colour grace');
+  assert.ok(brightnessCalls(h.calls).length > 0, 'a fresh unpressed rotation should write brightness immediately');
 });
 
 test('fixture: gesture at the end stop still drives colour though every position reads 0', async () => {
@@ -708,7 +762,7 @@ test('button stuck raises an alert but calls nothing', async () => {
 test('released ends the hold like long_stop does', async () => {
   const h = makeHarness();
   await h.feed([btn('pressed'), gen('start_right'), abs(82), abs(90), btn('released')]);
-  await h.advance(500);
+  await h.advance(800);
   await h.feed([abs(120)]);
   assert.equal(brightnessCalls(h.calls).length, 1, 'after released + grace, movement is brightness again');
 });
